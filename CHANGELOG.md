@@ -5,7 +5,7 @@ All notable changes to the `rmspkg` standalone engine will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v0.2.0-rc.1] - 2026-12-29
 ### Fixed
 - **Write shims UTF-8 without BOM**: `lib/environment.ps1` — `Create-Shim` wrote `.bat` shims with ASCII encoding, which corrupted non-ASCII characters in executable paths to `?`. Shims are now written via `[System.IO.File]::WriteAllText` with UTF-8 without BOM: non-ASCII paths are preserved, and cmd.exe can parse the file (a BOM would break the first `@echo off` line of every generated shim).
 
