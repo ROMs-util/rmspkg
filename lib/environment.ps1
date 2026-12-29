@@ -26,7 +26,10 @@ function Create-Shim {
     $safePath = Get-CmdEscapedPath $execPath
     $content = if ($execPath.EndsWith(".ps1")) { "@echo off`npowershell -ExecutionPolicy Bypass -File `"$safePath`" %*" }
                else { "@echo off`ncall `"$safePath`" %*" }
-    $content | Out-File -FilePath $shimPath -Encoding ascii
+    # UTF-8 without BOM: preserves non-ASCII characters in paths (unlike ASCII,
+    # which corrupts them to '?') while remaining parseable by cmd.exe — a BOM
+    # (0xEF 0xBB 0xBF) would break the first line of every generated .bat shim.
+    [System.IO.File]::WriteAllText($shimPath, $content, [System.Text.UTF8Encoding]::new($false))
     Write-Log "Created shim: $name -> $execPath" "INFO"
     if ($global:globalArtifacts -notcontains $shimPath) { $global:globalArtifacts += $shimPath }
 }
