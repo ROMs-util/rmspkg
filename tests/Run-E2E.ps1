@@ -1,5 +1,5 @@
 # Run-E2E.ps1 - Phases B/C/D of the pre-merge security E2E plan
-# (plan: .gemini/plans/security_e2e_validation_v1.md)
+# (plan: .session/plans/security_e2e_validation_v1.md)
 #
 # Drives the real engine (rmspkg.ps1) against malicious attack fixtures and
 # the package_testnet lab packages, in the live C:\roms environment. Asserts:
