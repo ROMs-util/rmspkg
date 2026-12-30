@@ -141,8 +141,8 @@ function Invoke-Installation {
         $final.executable = $exec
         
         # Audit Trail (Persist hash if provided by manager)
-        if ($global:ROMs_STAGED_HASH) {
-            $final | Add-Member -MemberType NoteProperty -Name "sha256" -Value $global:ROMs_STAGED_HASH -Force
+        if ($env:ROMS_STAGED_HASH) {
+            $final | Add-Member -MemberType NoteProperty -Name "sha256" -Value $env:ROMS_STAGED_HASH -Force
         }
 
         if ($global:globalArtifacts.Count -gt 0) { 
