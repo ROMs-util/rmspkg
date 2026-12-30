@@ -1,5 +1,5 @@
 # Test-Guards.ps1 - Phase A of the pre-merge security E2E plan
-# (plan: .gemini/plans/security_e2e_validation_v1.md)
+# (plan: .session/plans/security_e2e_validation_v1.md)
 #
 # Unit-level verification of the containment guards in lib/safety.ps1 and the
 # CMD escaping in lib/environment.ps1. No package is installed here: each

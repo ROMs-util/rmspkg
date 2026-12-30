@@ -1,5 +1,5 @@
 # make_fixtures.py - Builds attack and happy-path .rms packages for the
-# pre-merge E2E security suite (plan: .gemini/plans/security_e2e_validation_v1.md).
+# pre-merge E2E security suite (plan: .session/plans/security_e2e_validation_v1.md).
 #
 # WHY PYTHON: per the No-Corrupt-Strings mandate, PowerShell/ZIP fixtures are
 # generated from Python so JSON quoting and ZIP entry names stay byte-exact.
