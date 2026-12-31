@@ -21,7 +21,15 @@ function Invoke-Installation {
     $createdDir = $false
     $upgradeBackupDir = $null
     $upgradeBackupMeta = $null
-    $commandName = $packageConfig.commandName
+    # commandName names the shim file (bin\<commandName>.bat), so it must be a plain token.
+    # Get-SafeName cannot take an empty value (its parameter is Mandatory), so for a missing or
+    # empty commandName it fails during parameter binding, before it can log anything. Say what is
+    # wrong first, then let Get-SafeName check the characters.
+    if ([string]::IsNullOrEmpty($packageConfig.commandName)) {
+        Write-Log "Package manifest has no 'commandName'. rmspkg needs it to name the command for '$($packageConfig.name)'." "ERROR"
+        throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+    }
+    $commandName = Get-SafeName $packageConfig.commandName
 
     # Robustness: Force absolute, name-based installation paths (Enforce Standard)
     # Containment: validate the name is a plain token, then join to the root and
@@ -197,7 +205,13 @@ function Invoke-Installation {
 
         # 2. Post-Install Hook
         $postRel = Get-RomsHookPath -PackageConfig $packageConfig -AppDir $appDir -HookType "postInstall"
-        $postAbs = [System.IO.Path]::GetFullPath((Join-Path $appDir $postRel))
+        # Containment: same guard as every other hook type (pre-install above, both
+        # uninstall hooks in uninstaller.ps1). Without this, Invoke-RomsHook's own
+        # Assert-PathWithinRoot only confines the path to $global:ROMs_ROOT, which
+        # still lets a malformed/malicious postInstall path reach OTHER installed
+        # packages' directories or the shared bin/metadata/logs folders - not the
+        # whole filesystem, but still a break of per-package isolation.
+        $postAbs = Get-SafeRelativePath -Relative $postRel -Root $appDir
         if (Test-Path $postAbs) {
             Write-Log "Tracing hook execution: $postRel" "TRACE"
             $res = Invoke-RomsHook -Path $postAbs -ContextName "postInstall"
