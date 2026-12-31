@@ -181,7 +181,7 @@ if (-not $global:AutoConfirm -and -not $global:IsQuiet -and -not (Test-Path $glo
 # EXECUTION
 # ---------------------------------------------
 # Initialize System Folders
-@($global:ROMs_ROOT, $global:ROMs_METADATA, $global:ROMs_LOGS, $global:ROMs_BIN) | ForEach-Object { if (-not (Test-Path $_)) { New-Item -ItemType Directory -Path $_ | Out-Null; if ($_ -eq $global:ROMs_METADATA) { (Get-Item $_).Attributes = "Hidden" } } }
+@($global:ROMs_ROOT, $global:ROMs_METADATA, $global:ROMs_LOGS, $global:ROMs_BIN, $global:ROMs_TEMP) | ForEach-Object { if (-not (Test-Path $_)) { New-Item -ItemType Directory -Path $_ | Out-Null; if ($_ -eq $global:ROMs_METADATA) { (Get-Item $_).Attributes = "Hidden" } } }
 
 # Environment Setup
 Update-EnvironmentPath
