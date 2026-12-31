@@ -221,6 +221,7 @@ switch ($command) {
             if (-not (Test-Path $primaryExecutable) -and $foundExecutables.Count -gt 0) { $primaryExecutable = $foundExecutables[0] }
 
             $installationReport = [PSCustomObject]@{
+                name = $packageConfig.name
                 packageId = $packageId
                 commandName = $packageConfig.commandName
                 primaryExecutable = $primaryExecutable
