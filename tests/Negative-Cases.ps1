@@ -11,12 +11,12 @@ $ErrorActionPreference = "Continue"
 $RepoRoot   = Split-Path $PSScriptRoot -Parent
 $Engine     = Join-Path $RepoRoot "rmspkg.ps1"
 $FixtureDir = Join-Path $PSScriptRoot "fixtures"
-$MasterLog  = "C:\roms\logs\roms.log"
+$MasterLog  = Join-Path (if ($env:ROMS_TEST_ROOT) { $env:ROMS_TEST_ROOT } else { "C:\roms" }) "logs\roms.log"
 
-$Root        = "C:\roms"
-$MetadataDir = "C:\roms\.metadata"
-$BinDir      = "C:\roms\bin"
-$LogsDir     = "C:\roms\logs"
+$TestRoot    = if ($env:ROMS_TEST_ROOT) { $env:ROMS_TEST_ROOT } else { "C:\roms" }
+$MetadataDir = Join-Path $TestRoot ".metadata"
+$BinDir      = Join-Path $TestRoot "bin"
+$LogsDir     = Join-Path $TestRoot "logs"
 
 $script:Pass = 0
 $script:Fail = 0
