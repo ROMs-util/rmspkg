@@ -21,7 +21,10 @@ function Invoke-Uninstallation {
 
     if (-not $global:AutoConfirm) {
         $confirm = Read-Host "This will delete $appDir and all tracked shims. Proceed? (y/n)"
-        if ($confirm.Trim().ToLower() -ne "y") { Write-Log "Uninstallation cancelled by user." "WARN"; exit 2 }
+        # Read-Host returns $null when stdin is closed (CI, piped automation) - treat
+        # that as a decline, same as an empty or non-y answer. Without the null check
+        # the .Trim() crashed with a raw error instead of the clean exit code.
+        if (-not $confirm -or $confirm.Trim().ToLower() -ne "y") { Write-Log "Uninstallation cancelled by user." "WARN"; exit 2 }
     }
 
     Write-Log "Starting uninstallation for $commandName..." "INFO"
