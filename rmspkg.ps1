@@ -78,7 +78,14 @@ $resolvedPath  = $null
 # SPECIAL CASE: Bootstrap handles its own identity
 if ($global:IsBootstrap) {
     $localJson = Join-Path $PSScriptRoot "roms_package.json"
-    if (Test-Path $localJson) { $packageConfig = Get-Content $localJson -Raw | ConvertFrom-Json }
+    if (Test-Path $localJson) {
+        try {
+            $packageConfig = Get-Content $localJson -Raw | ConvertFrom-Json
+        } catch {
+            Write-Log "Corrupted roms_package.json at '$localJson': $_" "ERROR"
+            throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+        }
+    }
 }
 else {
     if ($inputPath) {
@@ -96,22 +103,40 @@ else {
                     if ($entry) {
                         $temp = Join-Path $env:TEMP "rmspkg_peek_$([guid]::NewGuid().ToString()).json"
                         [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $temp)
-                        $rawJson = Get-Content $temp -Raw
-                        Write-Log "Raw Manifest Dump: $rawJson" "RAW"
-                        $packageConfig = $rawJson | ConvertFrom-Json
-                        Remove-Item $temp
+                        try {
+                            $rawJson = Get-Content $temp -Raw
+                            Write-Log "Raw Manifest Dump: $rawJson" "RAW"
+                            $packageConfig = $rawJson | ConvertFrom-Json
+                        } finally {
+                            Remove-Item $temp -ErrorAction SilentlyContinue
+                        }
                     }
                     $zip.Dispose()
-                } catch { if ($zip) { $zip.Dispose() } }
+                } catch {
+                    Write-Log "Failed to read manifest from inside '$resolvedPath': $_" "WARN"
+                    if ($zip) { $zip.Dispose() }
+                }
             } elseif ($resolvedPath.EndsWith(".json", [System.StringComparison]::OrdinalIgnoreCase)) {
-                $packageConfig = Get-Content $resolvedPath -Raw | ConvertFrom-Json
+                try {
+                    $packageConfig = Get-Content $resolvedPath -Raw | ConvertFrom-Json
+                } catch {
+                    Write-Log "Corrupted package manifest at '$resolvedPath': $_" "ERROR"
+                    throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+                }
             }
         } 
         # 2. Check if it's a directory
         elseif (Test-Path $inputPath -PathType Container) {
             $resolvedPath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Get-Location).Path, $inputPath))
             $localJson = Join-Path $resolvedPath "roms_package.json"
-            if (Test-Path $localJson) { $packageConfig = Get-Content $localJson -Raw | ConvertFrom-Json }
+            if (Test-Path $localJson) {
+                try {
+                    $packageConfig = Get-Content $localJson -Raw | ConvertFrom-Json
+                } catch {
+                    Write-Log "Corrupted roms_package.json at '$localJson': $_" "ERROR"
+                    throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+                }
+            }
         }
         # 3. Assume it's an App Name (Registry Lookup)
         else {

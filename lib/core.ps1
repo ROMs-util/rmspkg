@@ -12,6 +12,10 @@ $global:ROMs_ENGINE_BIN   = Join-Path $global:ROMs_BIN "rmspkg.bat"
 
 $global:ROMs_TEMP         = "$global:ROMs_ROOT\temp"
 
+# Sentinel reason for guard failures. The text a guard puts
+# inside [System.Security.SecurityException]. Use this name, never retype the string.
+$global:ROMS_REASON_CONTAINMENT = "containment"
+
 # Global state
 $script:logFile = $null
 $global:globalArtifacts = @()
