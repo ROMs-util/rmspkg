@@ -247,7 +247,12 @@ switch ($command) {
             # unset — so no file handle is ever opened under a bad name.
             $safeName = Get-SafeName $packageConfig.name
             $script:logFile = Join-Path $global:ROMs_LOGS "$safeName.log"
-            $installedPath = Invoke-Installation -packageConfig $packageConfig -isRmsPackage $isRmsPackage -packagePath $resolvedPath -sourceDir (Split-Path $PSCommandPath) -noShim:$global:NoShim
+            # The source directory for a folder install is the folder the user gave -
+            # NOT this script's own folder. The old value (Split-Path $PSCommandPath)
+            # made folder installs copy the engine's own files: the manifest copied by
+            # accident (the engine folder carries one too), everything else failed the
+            # copy with a path inside the engine folder.
+            $installedPath = Invoke-Installation -packageConfig $packageConfig -isRmsPackage $isRmsPackage -packagePath $resolvedPath -sourceDir $resolvedPath -noShim:$global:NoShim
 
             $packageId = if ($packageConfig.version) { "$($packageConfig.name)-$($packageConfig.version)" } else { $packageConfig.name }
             $foundExecutables = Find-PackageExecutables -AppDirectory $installedPath
