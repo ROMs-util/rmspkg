@@ -26,7 +26,13 @@ elseif ($flags -contains "-vv") { $global:VerboseLevel = 2 }
 elseif ($flags -contains "-v" -or $flags -contains "--verbose") { $global:VerboseLevel = 1 }
 
 # Legacy flag compatibility
-$global:Verbose = ($global:VerboseLevel -gt 0)
+# $global:Verbose removed here - set but never read anywhere in
+# rmspkg, roms, or rms-builder (grepped all three repos, including tests and hooks).
+# $global:VerboseLevel (set just above) is the real, actively-used verbosity value --
+# use that instead.
+# If an external hook script outside this ecosystem reads this boolean instead of
+# VerboseLevel, deleting this will break it -- not possible to check from inside
+# these repos. Same residual caveat as roms and rms-builder.
 
 # Bootstrap Detection (The Handshake)
 $global:IsBootstrap = ($command -eq "bootstrap")

@@ -1,7 +1,7 @@
 # ---------------------------------------------
 # GLOBALS & PATHS (Ecosystem Standard)
 # ---------------------------------------------
-$global:ROMs_ROOT         = "C:\roms"
+$global:ROMs_ROOT         = if ($env:ROMS_TEST_ROOT) { $env:ROMS_TEST_ROOT } else { "C:\roms" }
 $global:ROMs_METADATA     = "$global:ROMs_ROOT\.metadata"
 $global:ROMs_LOGS         = "$global:ROMs_ROOT\logs"
 $global:ROMs_BIN          = "$global:ROMs_ROOT\bin"
