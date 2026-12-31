@@ -77,9 +77,16 @@ function Invoke-Installation {
             $zip = [System.IO.Compression.ZipFile]::OpenRead($packagePath)
             try {
                 $preRel = Get-RomsHookPath -PackageConfig $packageConfig -AppDir $appDir -HookType "preInstall"
-                # Normalize slashes for ZIP lookup
-                $preRelNormalized = $preRel.Replace("/", "\")
-                $e = $zip.Entries | Where-Object { $_.FullName -eq $preRelNormalized }
+                # Normalize BOTH sides to forward-slash for ZIP lookup. Previously only
+                # $preRel was normalized (to backslash) and compared raw against the zip
+                # entry's own FullName -- that only ever matched because the builder's
+                # current entry-naming happens to also produce backslash, an unexamined
+                # side effect of building names from a Windows path, not a documented
+                # contract. The ZIP spec itself calls for forward-slash entry names, so
+                # normalizing both sides to "/" here is correct regardless of what either
+                # side does.
+                $preRelNormalized = $preRel.Replace("\", "/")
+                $e = $zip.Entries | Where-Object { $_.FullName.Replace("\", "/") -eq $preRelNormalized }
                 if ($e) {
                     Write-Log "Tracing preInstall hook extraction: $preRel" "TRACE"
                     $d = Get-SafeRelativePath -Relative $preRel -Root $appDir
@@ -111,31 +118,61 @@ function Invoke-Installation {
         if ($isRmsPackage) {
             $zip = [System.IO.Compression.ZipFile]::OpenRead($packagePath)
             try {
-                # Auto-include hooks from package
-                $pack = @($packageConfig.files) + @("roms_package.json")
+                # Required files (manifest "files" array + the manifest itself) are tracked
+                # separately from hook files so a missing hook (optional) and a missing
+                # required file (a corrupt/mis-built package) can be told apart below.
+                $requiredFiles = @($packageConfig.files) + @("roms_package.json")
                 $allHookTypes = @("preInstall", "postInstall", "preUninstall", "postUninstall")
+                $hookFiles = @()
                 foreach ($ht in $allHookTypes) {
-                    $pack += Get-RomsHookPath -PackageConfig $packageConfig -AppDir $appDir -HookType $ht
+                    $hookFiles += Get-RomsHookPath -PackageConfig $packageConfig -AppDir $appDir -HookType $ht
                 }
+                $pack = @($requiredFiles) + @($hookFiles) | Select-Object -Unique
 
-                foreach ($f in ($pack | Select-Object -Unique)) {
-                    # Normalize slashes for ZIP lookup
-                    $fNormalized = $f.Replace("/", "\")
-                    $e = $zip.Entries | Where-Object { $_.FullName -eq $fNormalized }
-                    if ($e) {
-                        Write-Log "Tracing extraction: $($fNormalized)" "TRACE"
-                        # Containment: resolve the manifest-relative file path under
-                        # $appDir and reject any that escape it (.., drive, UNC, ADS).
-                        $d = Get-SafeRelativePath -Relative $f -Root $appDir
+                foreach ($f in $pack) {
+                    # Normalize BOTH sides to forward-slash for ZIP lookup -- see the
+                    # preInstall-hook block above for why backslash-only never matched
+                    # on anything but the current, accidental builder pairing.
+                    $fNormalized = $f.Replace("\", "/")
+                    if ($fNormalized.Contains("*") -or $fNormalized.Contains("?")) {
+                        # Wildcard entry. The builder accepts these and expands them with
+                        # Get-ChildItem when it builds the package, but the manifest inside
+                        # the package keeps the pattern. Same number of "/" parts as the
+                        # pattern means "*" can never reach into a sub-folder. Directory
+                        # entries (empty Name) are never matched.
+                        $partCount = $fNormalized.Split("/").Count
+                        $hits = @($zip.Entries | Where-Object {
+                            $n = $_.FullName.Replace("\", "/")
+                            $_.Name -and ($n.Split("/").Count -eq $partCount) -and ($n -like $fNormalized)
+                        })
+                    } else {
+                        $hits = @($zip.Entries | Where-Object { $_.FullName.Replace("\", "/") -eq $fNormalized })
+                    }
+
+                    foreach ($e in $hits) {
+                        $entryRel = $e.FullName.Replace("\", "/")
+                        Write-Log "Tracing extraction: $entryRel" "TRACE"
+                        # Containment: resolve the entry's own relative path under $appDir
+                        # and reject any that escape it (.., drive, UNC, ADS).
+                        $d = Get-SafeRelativePath -Relative $entryRel -Root $appDir
                         $p = Split-Path $d
                         if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }
                         try {
                             [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e, $d, $true)
                         } catch {
-                            Write-Log "Extraction failed for $fNormalized : $_" "ERROR"
+                            Write-Log "Extraction failed for $entryRel : $_" "ERROR"
                             throw [System.Security.SecurityException]::new("containment")
                         }
-                        Write-Log "Extracted: $f" "DEBUG"
+                        Write-Log "Extracted: $entryRel" "DEBUG"
+                    }
+
+                    if ($hits.Count -eq 0 -and $requiredFiles -contains $f) {
+                        # A manifest-declared required file (or wildcard) matched nothing in
+                        # the archive -- the package is corrupt or was built wrong. Hook files
+                        # stay silently skippable (an absent hook just means the package
+                        # doesn't define one).
+                        Write-Log "Required file '$f' declared in manifest but not found in package archive." "ERROR"
+                        throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
                     }
                 }
             } finally { if ($null -ne $zip) { $zip.Dispose() } }
