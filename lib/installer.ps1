@@ -19,23 +19,49 @@ function Invoke-Installation {
 
     $rollbackNeeded = $false
     $createdDir = $false
+    $upgradeBackupDir = $null
+    $upgradeBackupMeta = $null
     $commandName = $packageConfig.commandName
-    
+
     # Robustness: Force absolute, name-based installation paths (Enforce Standard)
     # Containment: validate the name is a plain token, then join to the root and
     # verify the resolved directory stays inside $global:ROMs_ROOT (no ".." escape).
     $appDir = Assert-PathWithinRoot -Path (Join-Path $global:ROMs_ROOT (Get-SafeName $packageConfig.name)) -Root $global:ROMs_ROOT
+    $metaPath = Join-Path $global:ROMs_METADATA "$($packageConfig.name).json"
 
     try {
         Check-RomsDependencies $packageConfig.dependencies
 
         # 1. Surgical Hook Extraction (Pre-Check)
-        if (-not (Test-Path $appDir)) { 
+        if (-not (Test-Path $appDir)) {
             Write-Log "Tracing directory initialization: $appDir" "TRACE"
             New-Item -ItemType Directory -Path $appDir -Force | Out-Null
             $createdDir = $true
-            $rollbackNeeded = $true 
+            $rollbackNeeded = $true
             Write-Log "Created directory: $appDir" "DEBUG"
+        } else {
+            # Upgrade over an existing install. Back up the old directory and
+            # its metadata before touching either, so a failure partway
+            # through restores the old working version instead of leaving a
+            # half-old, half-new mess with nothing cleaned up.
+            $upgradeBackupDir = "$appDir.rollback-bak"
+            if (Test-Path $upgradeBackupDir) { Remove-Item $upgradeBackupDir -Recurse -Force }
+            Write-Log "Upgrade detected. Backing up existing install before overwrite." "DEBUG"
+            try {
+                Copy-Item -Path $appDir -Destination $upgradeBackupDir -Recurse -Force -ErrorAction Stop
+                if (Test-Path $metaPath) {
+                    $upgradeBackupMeta = "$metaPath.rollback-bak"
+                    Copy-Item -Path $metaPath -Destination $upgradeBackupMeta -Force -ErrorAction Stop
+                }
+            } catch {
+                # The backup is incomplete: drop it and stop BEFORE anything is overwritten.
+                # $rollbackNeeded is still $false here, so the catch block below leaves the old install alone.
+                Write-Log "Could not back up the existing install ($_). Upgrade aborted; the old version is untouched." "ERROR"
+                Remove-Item $upgradeBackupDir -Recurse -Force -ErrorAction SilentlyContinue
+                if ($upgradeBackupMeta) { Remove-Item $upgradeBackupMeta -Force -ErrorAction SilentlyContinue }
+                throw $_
+            }
+            $rollbackNeeded = $true
         }
 
         if ($isRmsPackage) {
@@ -182,6 +208,8 @@ function Invoke-Installation {
         }
 
         $rollbackNeeded = $false
+        if ($upgradeBackupDir -and (Test-Path $upgradeBackupDir)) { Remove-Item $upgradeBackupDir -Recurse -Force }
+        if ($upgradeBackupMeta -and (Test-Path $upgradeBackupMeta)) { Remove-Item $upgradeBackupMeta -Force }
         return $appDir # Return the installation directory
     } catch {
         # Only re-log errors that were not already logged upstream. Sentinels
@@ -192,15 +220,32 @@ function Invoke-Installation {
             Write-Log "CRITICAL ERROR: $_" "ERROR"
         }
         if ($rollbackNeeded) {
-            if ($createdDir) { 
-                Write-Log "Rolling back: Deleting $appDir" "WARN"
-                Remove-Item $appDir -Recurse -Force 
-            }
-            $m = Join-Path $global:ROMs_METADATA "$($packageConfig.name).json"
-            if (Test-Path $m) {
-                Write-Log "Rolling back: Deleting metadata $m" "WARN"
-                Remove-Item $m -Force
-            }
+            if ($upgradeBackupDir) {
+                # Restore, don't purge -- purging here would delete a shim that is
+                # actually valid again once the previous version is back in place.
+                Write-Log "Rolling back upgrade: restoring previous version of $appDir" "WARN"
+                # Rename the failed version aside instead of deleting it first, so a locked file cannot
+                # leave a half-deleted folder in the way. Delete it only after the restore worked.
+                $failedDir = "$appDir.failed-upgrade"
+                try {
+                    if (Test-Path $failedDir) { Remove-Item $failedDir -Recurse -Force -ErrorAction Stop }
+                    if (Test-Path $appDir) { Rename-Item -Path $appDir -NewName (Split-Path $failedDir -Leaf) -ErrorAction Stop }
+                    Move-Item -Path $upgradeBackupDir -Destination $appDir -ErrorAction Stop
+                    if ($upgradeBackupMeta) { Move-Item -Path $upgradeBackupMeta -Destination $metaPath -Force -ErrorAction Stop }
+                    Remove-Item $failedDir -Recurse -Force -ErrorAction SilentlyContinue
+                } catch {
+                    # A failed restore must not mask the original install error that is re-thrown below.
+                    Write-Log "Restore FAILED ($_). Previous version: '$upgradeBackupDir' if that folder still exists, otherwise it was already moved back to '$appDir'. Metadata backup: '$upgradeBackupMeta'. Failed new version: '$failedDir' or '$appDir'." "ERROR"
+                }
+            } else {
+                if ($createdDir) {
+                    Write-Log "Rolling back: Deleting $appDir" "WARN"
+                    Remove-Item $appDir -Recurse -Force
+                }
+                if (Test-Path $metaPath) {
+                    Write-Log "Rolling back: Deleting metadata $metaPath" "WARN"
+                    Remove-Item $metaPath -Force
+                }
             # B7+B8: environment variables (step 7) and the command shim
             # (step 6) are applied BEFORE the post-install hook runs, but
             # their artifact entries only reach the metadata file on
@@ -227,6 +272,7 @@ function Invoke-Installation {
                 } catch {
                     Write-Log "Rollback could not purge artifact: $art" "WARN"
                 }
+            }
             }
         }
         throw $_
