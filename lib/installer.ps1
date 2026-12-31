@@ -140,7 +140,34 @@ function Invoke-Installation {
                 }
             } finally { if ($null -ne $zip) { $zip.Dispose() } }
         } else {
-            foreach ($f in (@($packageConfig.files) + @("roms_package.json"))) {
+            # A "files" entry may hold a wildcard (the builder accepts them and expands them when it
+            # builds the package). Copy-Item cannot do that here: with a wildcard in the destination it
+            # wrote ONE file literally named like the pattern (for example "*.ps1"). Expand the entries
+            # first, with the same rule the .rms branch uses: same number of "/" parts, so "*" never
+            # reaches into a sub-folder. A wildcard that matches nothing is refused, like in the .rms branch.
+            $sourceFull = (Resolve-Path -LiteralPath $sourceDir).ProviderPath.TrimEnd("\", "/")
+            $sourceFiles = $null
+            $folderFiles = [System.Collections.Generic.List[string]]::new()
+            foreach ($entry in (@($packageConfig.files) + @("roms_package.json"))) {
+                $entryNormalized = $entry.Replace("\", "/")
+                if ($entryNormalized.Contains("*") -or $entryNormalized.Contains("?")) {
+                    if ($null -eq $sourceFiles) {
+                        $sourceFiles = @(Get-ChildItem -LiteralPath $sourceDir -Recurse -File -Force | ForEach-Object {
+                            $_.FullName.Substring($sourceFull.Length).TrimStart("\", "/").Replace("\", "/")
+                        })
+                    }
+                    $partCount = $entryNormalized.Split("/").Count
+                    $found = @($sourceFiles | Where-Object { ($_.Split("/").Count -eq $partCount) -and ($_ -like $entryNormalized) })
+                    if ($found.Count -eq 0) {
+                        Write-Log "Required file '$entry' declared in manifest but not found in package folder." "ERROR"
+                        throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+                    }
+                    foreach ($name in $found) { $folderFiles.Add($name) }
+                } else {
+                    $folderFiles.Add($entry)
+                }
+            }
+            foreach ($f in $folderFiles) {
                 # Containment: resolve both source and destination under their
                 # respective roots, rejecting traversal/absolute escapes.
                 $s = Get-SafeRelativePath -Relative $f -Root $sourceDir; $d = Get-SafeRelativePath -Relative $f -Root $appDir
@@ -149,7 +176,9 @@ function Invoke-Installation {
                     if (-not (Test-Path $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
 
                     Write-Log "Tracing copy: $f" "TRACE"
-                    Copy-Item $s $d -Force -ErrorAction Stop
+                    # Copy each file by its literal path, so names with [ or ] are copied correctly
+                    # (Copy-Item reads those as a wildcard range without -LiteralPath).
+                    Copy-Item -LiteralPath $s -Destination $d -Force -ErrorAction Stop
                     Write-Log "Copied: $f" "DEBUG"
                 }
             }
