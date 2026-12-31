@@ -27,7 +27,7 @@ These flags work with all commands:
 
 | Command | Description |
 | :--- | :--- |
-| `rmspkg <path>` | Install a local `.rms` file or project folder. |
+| `rmspkg install <path>` | Install a local `.rms` file or project folder. |
 | `rmspkg uninstall <name>` | Remove an installed package by its name. |
 | `rmspkg bootstrap` | Install or repair the standalone engine to system root. |
 | `rmspkg help` | Show the standalone help menu. |
@@ -35,22 +35,22 @@ These flags work with all commands:
 ### 4. Troubleshooting
 - **Logs:** Every installation has its own dedicated log file at `C:\roms\logs\<package_name>.log`.
 - **Integrity Errors:** If an installation fails, `rmspkg` automatically attempts an atomic rollback to leave your system clean. Check the logs for "ROLLBACK" messages.
-- **Elevation Required:** Most operations require Administrator privileges. Run PowerShell as Administrator.
+- **No administrator privileges required.** If `rmspkg` is run elevated, it registers its PATH entry machine-wide; otherwise it falls back to your user profile automatically.
 - **Missing Engine:** If `rmspkg` is not found in PATH, run `rmspkg bootstrap` to self-install.
 
 ### 5. Examples
 ```powershell
 # Install from local .rms file
-rmspkg C:\Downloads\package-v1.0.0.rms
+rmspkg install C:\Downloads\package-v1.0.0.rms
 
 # Install from project folder
-rmspkg C:\Projects\my-app
+rmspkg install C:\Projects\my-app
 
 # Install with verbose output
-rmspkg C:\Downloads\package-v1.0.0.rms -vvv
+rmspkg install C:\Downloads\package-v1.0.0.rms -vvv
 
 # Skip confirmation prompt
-rmspkg C:\Downloads\package-v1.0.0.rms -y
+rmspkg install C:\Downloads\package-v1.0.0.rms -y
 
 # Uninstall a package
 rmspkg uninstall my-package
@@ -92,7 +92,7 @@ The engine follows a strict **Try/Catch/Rollback** pattern:
 ```
 rmspkg.ps1 (Router)
     |
-    +---> lib/core.ps1 (Write-Log, Check-RomsDependencies, Confirm-Elevation)
+    +---> lib/core.ps1 (Write-Log, Check-RomsDependencies)
     |
     +---> lib/installer.ps1 (Invoke-Installation, Find-PackageExecutables)
     |         |
