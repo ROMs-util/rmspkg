@@ -174,7 +174,14 @@ $commandName = $packageConfig.commandName
 # ADVICE (UX)
 # ---------------------------------------------
 $finalInstallEngine = $global:IsBootstrap
-if (-not $global:AutoConfirm -and -not $global:IsQuiet -and -not (Test-Path $global:ROMs_ENGINE_DIR) -and -not (Test-Path $global:ROMs_ENGINE_BIN) -and ($PSScriptRoot -ne $global:ROMs_ENGINE_DIR)) {
+# NOTE: a "-not $global:IsQuiet" term was removed here.
+# $global:IsQuiet was never set anywhere in this codebase -- it only ever
+# existed as this one dead reference -- so the term was always true and
+# changed nothing. There is no quiet/silent flag today that suppresses this
+# advice prompt; -y/--yes ($global:AutoConfirm) is the only existing way to
+# skip it. A real quiet mode is a new flag to design and parse in the
+# argument-parsing block above -- it is not this name coming back.
+if (-not $global:AutoConfirm -and -not (Test-Path $global:ROMs_ENGINE_DIR) -and -not (Test-Path $global:ROMs_ENGINE_BIN) -and ($PSScriptRoot -ne $global:ROMs_ENGINE_DIR)) {
     Write-Host "`nADVICE: rmspkg is running in portable mode." -ForegroundColor Yellow
     Write-Host "Would you like to install it permanently to $global:ROMs_ENGINE_DIR?"
     Write-Host "This will also register 'rmspkg' as a global command."

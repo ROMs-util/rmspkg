@@ -183,37 +183,17 @@ function Check-RomsDependencies {
 # ELEVATION UTILITY
 # ---------------------------------------------
 # ---------------------------------------------
-# ADMINISTRATOR ELEVATION CHECK
-# Verifies the current process is running with Administrator privileges.
-# HOW IT WORKS:
-# 1. Create WindowsPrincipal from current identity.
-# 2. Check if identity is in Administrators role.
-# 3. Return $true if elevated, $false otherwise.
+# ADMINISTRATOR ELEVATION - REMOVED
+# Confirm-Elevation used to relaunch the process with -Verb RunAs when not
+# elevated. It was never called anywhere in this codebase (confirmed by
+# grep across the full repo), and its own relaunch used `powershell`, not
+# `pwsh` - a second instance of the bug fixed ecosystem-wide in the launcher
+# change. The model this repo actually uses everywhere else (see Set-RomsEnvironmentVariable
+# in environment.ps1) is: attempt a Machine-scope write, silently fall back
+# to User-scope if the process isn't elevated. rmspkg does not hard-require
+# elevation anywhere today.
+# No replacement function - nothing called this, so there are no callers
+# to migrate. If a future version wants an explicit elevation prompt
+# instead of the silent fallback, design it fresh against pwsh; don't
+# revive this one, it was never wired to anything including its own flags.
 # ---------------------------------------------
-function Confirm-Elevation {
-    param([string]$cmdPath, [hashtable]$params)
-    
-    $currentUser = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
-    if (-not $currentUser.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        Write-Log "Elevation required to modify $global:ROMs_ROOT. Requesting Administrator privileges..." "INFO"
-        
-        $argv = [System.Collections.Generic.List[string]]::new()
-        $argv.Add("-NoExit")
-        $argv.Add("-ExecutionPolicy"); $argv.Add("Bypass")
-        $argv.Add("-File"); $argv.Add($cmdPath)
-        if ($params.command) { $argv.Add($params.command) }
-        if ($params.inputPath) { $argv.Add($params.inputPath) }
-        if ($params.installEngine) { $argv.Add("-installEngine") }
-
-        # Explicitly forward verbosity flags to the elevated process
-        if ($global:VerboseLevel -eq 3) { $argv.Add("-vvv") }
-        elseif ($global:VerboseLevel -eq 2) { $argv.Add("-vv") }
-        elseif ($global:VerboseLevel -eq 1) { $argv.Add("-v") }
-
-        $argv.Add("-skipAdvice")
-
-        Start-Process powershell -Verb RunAs -ArgumentList $argv
-        return $false
-    }
-    return $true
-}
