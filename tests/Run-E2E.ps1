@@ -268,21 +268,27 @@ $m3Dir  = Join-Path $TestRoot "sec-e2e-m3"
 $m3File = "C:\Users\Public\sec-e2e-m3-target.txt"   # outside app+bin roots
 New-Item -ItemType Directory $m3Dir -Force | Out-Null
 "outside-root" | Out-File $m3File -Encoding ascii
-$m3Meta = [ordered]@{
-    name = $m3Name; version = "1.0.0"; commandName = $m3Name
-    executable = "$m3Dir\run.bat"; artifacts = @($m3File)
-} | ConvertTo-Json
-$m3Meta | Out-File (Join-Path $MetadataDir "sec-e2e-m3.json") -Encoding utf8
-$marker = Mark-Log
-$r = Invoke-Engine @("uninstall", $m3Name, "-y")
-$tail = Get-LogTail $marker
-Report ($r.Exit -eq 0) "C3 : escaping-artifact uninstall skips escape and exits 0" "exit $($r.Exit)"
-$aErr = @($tail | Where-Object { $_ -match '\[ERROR\]' -and $_ -match 'escapes both app and bin roots' })
-Report ($aErr.Count -eq 1) "C3 : exactly one artifact-escape ERROR" "got $($aErr.Count)"
-Report (Test-Path $m3File) "C3 : outside-root file survived"
-Report (-not (Test-Path $m3Dir)) "C3 : app dir purged despite escape"
-Clean-Residue @($m3Name)
-if (Test-Path $m3File) { Remove-Item $m3File -Force }
+# The sentinel lives OUTSIDE every sandbox (live C:\Users\Public); its cleanup
+# must run even if the engine hangs or an assertion throws - hence try/finally,
+# not the plain trailing if the earlier version used.
+try {
+    $m3Meta = [ordered]@{
+        name = $m3Name; version = "1.0.0"; commandName = $m3Name
+        executable = "$m3Dir\run.bat"; artifacts = @($m3File)
+    } | ConvertTo-Json
+    $m3Meta | Out-File (Join-Path $MetadataDir "sec-e2e-m3.json") -Encoding utf8
+    $marker = Mark-Log
+    $r = Invoke-Engine @("uninstall", $m3Name, "-y")
+    $tail = Get-LogTail $marker
+    Report ($r.Exit -eq 0) "C3 : escaping-artifact uninstall skips escape and exits 0" "exit $($r.Exit)"
+    $aErr = @($tail | Where-Object { $_ -match '\[ERROR\]' -and $_ -match 'escapes both app and bin roots' })
+    Report ($aErr.Count -eq 1) "C3 : exactly one artifact-escape ERROR" "got $($aErr.Count)"
+    Report (Test-Path $m3File) "C3 : outside-root file survived"
+    Report (-not (Test-Path $m3Dir)) "C3 : app dir purged despite escape"
+    Clean-Residue @($m3Name)
+} finally {
+    if (Test-Path $m3File) { Remove-Item $m3File -Force -ErrorAction SilentlyContinue }
+}
 
 # ===========================================================================
 Write-Host "`n--- Phase D: verbosity 0-3 duplicate-error regression ---"
