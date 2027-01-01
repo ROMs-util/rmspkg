@@ -66,7 +66,7 @@ Error-path tests that the happy-path E2E does not reach:
 |------|-------------|
 | P1b | Pre-sets a conflicting User env var, installs, verifies WARN emitted |
 | P4 | Corrupts metadata name to traversal, calls uninstall, verifies error logged |
-| P6 | Deletes `C:\roms\logs` before install, verifies directory auto-created |
+| P6 | Deletes the engine root's logs folder before install, verifies directory auto-created |
 | P8 | Calls `Assert-PathWithinRoot` with mismatched casing, verifies acceptance |
 
 ## Adding New Tests

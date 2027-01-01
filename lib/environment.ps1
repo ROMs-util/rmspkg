@@ -5,18 +5,22 @@
 # Creates a CMD wrapper script that redirects to the actual executable.
 # HOW IT WORKS:
 # 1. Create .bat file in $global:ROMs_BIN with the command name.
-# 2. If execPath ends in .ps1, use powershell -File; otherwise use call.
+# 2. If execPath ends in .ps1, use pwsh -File; otherwise use call.
 # 3. Track created shim in $global:globalArtifacts for cleanup.
 # ---------------------------------------------
 function Get-CmdEscapedPath {
     # Escapes a path so it is safe to embed inside a quoted CMD (batch) command line.
-    # CMD treats & | < > ^ as metacharacters and %N as variables; escaping each with
-    # a caret preserves the literal path when the generated shim is executed.
+    # CMD treats & | < > ^ as metacharacters, escaped here with a caret prefix.
+    # %N / %VAR% variable expansion is a separate risk from the caret-escapable
+    # metacharacters above: a literal % is not made safe by "^%" (caret does not
+    # reliably block expansion inside a quoted string), so it is doubled instead -
+    # "%%" is the standard way to emit a literal percent in a .bat file.
     param([string]$Path)
     $Path = $Path.Replace("^", "^^")
     foreach ($ch in @("&", "|", "<", ">")) {
         $Path = $Path.Replace($ch, "^$ch")
     }
+    $Path = $Path.Replace("%", "%%")
     return $Path
 }
 
@@ -24,7 +28,7 @@ function Create-Shim {
     param([string]$name, [string]$execPath)
     $shimPath = Join-Path $global:ROMs_BIN "$name.bat"
     $safePath = Get-CmdEscapedPath $execPath
-    $content = if ($execPath.EndsWith(".ps1")) { "@echo off`npowershell -ExecutionPolicy Bypass -File `"$safePath`" %*" }
+    $content = if ($execPath.EndsWith(".ps1")) { "@echo off`npwsh -ExecutionPolicy Bypass -File `"$safePath`" %*" }
                else { "@echo off`ncall `"$safePath`" %*" }
     # UTF-8 without BOM: preserves non-ASCII characters in paths (unlike ASCII,
     # which corrupts them to '?') while remaining parseable by cmd.exe — a BOM
@@ -75,7 +79,12 @@ function Invoke-RomsEnvironmentSet {
             if ($null -ne $preVal -and $preVal -ne $envVal) {
                 Write-Log "Overwriting existing User variable '$envKey' (current: '$preVal'). Previous value is not backed up and will be lost on uninstall." "WARN"
             }
-            [System.Environment]::SetEnvironmentVariable($envKey, $envVal, "User")
+            try {
+                [System.Environment]::SetEnvironmentVariable($envKey, $envVal, "User")
+            } catch {
+                Write-Log "Failed to set User-scope variable '$envKey': $_" "ERROR"
+                throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+            }
         }
         Write-Log "Setting Environment Variable: $envKey = $envVal ($targetScope)" "INFO"
 

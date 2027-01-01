@@ -5,6 +5,28 @@ All notable changes to the `rmspkg` standalone engine will be documented in this
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Security
+- **Validate the manifest command name before composing the shim path**: `lib/installer.ps1` - a missing, empty, or non-token `commandName` (e.g. `..\..\evil`) is refused with a named error instead of writing a shim outside `bin` or a shim literally named `.bat`.
+- **Confine the post-install hook to its own package**: `lib/installer.ps1` - post-install now uses the same per-package containment guard as every other hook type, so one package's hook path cannot reach another installed package's files.
+- **Zip extraction matches by spec and refuses missing required files**: `lib/installer.ps1` - both sides of the entry lookup normalize to forward slashes (the old pairing worked only by an accident of the builder's entry naming), wildcard entries expand with the same part-count rule the builder uses, and a required file missing from the archive stops the install instead of succeeding silently.
+- **Guard all manifest JSON reads**: `rmspkg.ps1` - corrupted manifests log a named error and stop with the containment sentinel; the ZIP-peek path no longer swallows errors or leaks its temp file.
+- **Escape percent signs in shim paths**: `lib/environment.ps1` - cmd.exe expands `%VAR%` even inside quotes; a percent path no longer mangles the generated shim.
+
+### Fixed
+- **Folder installs copy the given project folder**: `rmspkg.ps1` - the source directory was the engine's own folder, so folder installs copied the engine's files and rolled back with a path error naming the engine location.
+- **Back up before an upgrade and restore on failure**: `lib/installer.ps1` - an upgrade over an existing version now backs up the install directory and metadata, discards the backup on success, and restores it (rename-aside, move, then delete) when the upgrade fails, so a locked file cannot leave a half-deleted install.
+- **A declined uninstall exits 2**: `lib/uninstaller.ps1` - a decline is distinguishable from success by automation; a closed stdin declines cleanly instead of crashing, and the hand-typed log tag next to the logger's own level tag is gone.
+- **Standalone installs create the temp folder**: `rmspkg.ps1` - a standalone install no longer reports failure after successfully installing, because the handshake write targeted a folder that was never created.
+- **Start pwsh 7 from the launcher and generated shims**: `rmspkg.bat`, `lib/environment.ps1` - the engine and every generated `.ps1` shim run under pwsh 7; the launcher prints one clear message when pwsh is missing.
+- **Self-bootstrap writes the install handshake**: `lib/bootstrap.ps1` - callers that trigger the self-bootstrap get the same `handshake.json` an orchestrated install produces.
+- **The engine root is test-overridable**: `lib/core.ps1` - `ROMS_TEST_ROOT` redirects the root for test runs; production is unaffected.
+- **Dead code removed**: the never-called elevation function with its dead switches, the never-read verbosity boolean and `IsQuiet` term, and `run.bat`, which pointed at a script that does not exist.
+- **Readme matches the code**: usage examples carry the required `install` subcommand, the elevation claim describes the Machine/User fallback, and the module diagram matches the module.
+
+### Added
+- `ROMS_TEST_ROOT` support in `lib/core.ps1` for sandboxed test runs.
+
 ## [v0.2.0-rc.1] - 2026-12-29
 ### Fixed
 - **Write shims UTF-8 without BOM**: `lib/environment.ps1` — `Create-Shim` wrote `.bat` shims with ASCII encoding, which corrupted non-ASCII characters in executable paths to `?`. Shims are now written via `[System.IO.File]::WriteAllText` with UTF-8 without BOM: non-ASCII paths are preserved, and cmd.exe can parse the file (a BOM would break the first `@echo off` line of every generated shim).

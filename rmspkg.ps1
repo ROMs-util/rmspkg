@@ -18,6 +18,7 @@ $inputPath = $data[1]
 $global:AutoConfirm = ($flags -contains "-y") -or ($flags -contains "--yes")
 $global:NoShim      = ($flags -contains "--no-shim")
 $global:Roms_MirrorLogs = ($flags -contains "--mirror")
+$global:SkipAdvice  = ($flags -contains "-skipAdvice")
 
 # Multi-Level Verbosity Parsing
 $global:VerboseLevel = 0
@@ -26,7 +27,13 @@ elseif ($flags -contains "-vv") { $global:VerboseLevel = 2 }
 elseif ($flags -contains "-v" -or $flags -contains "--verbose") { $global:VerboseLevel = 1 }
 
 # Legacy flag compatibility
-$global:Verbose = ($global:VerboseLevel -gt 0)
+# $global:Verbose removed here - set but never read anywhere in
+# rmspkg, roms, or rms-builder (grepped all three repos, including tests and hooks).
+# $global:VerboseLevel (set just above) is the real, actively-used verbosity value --
+# use that instead.
+# If an external hook script outside this ecosystem reads this boolean instead of
+# VerboseLevel, deleting this will break it -- not possible to check from inside
+# these repos. Same residual caveat as roms and rms-builder.
 
 # Bootstrap Detection (The Handshake)
 $global:IsBootstrap = ($command -eq "bootstrap")
@@ -78,7 +85,14 @@ $resolvedPath  = $null
 # SPECIAL CASE: Bootstrap handles its own identity
 if ($global:IsBootstrap) {
     $localJson = Join-Path $PSScriptRoot "roms_package.json"
-    if (Test-Path $localJson) { $packageConfig = Get-Content $localJson -Raw | ConvertFrom-Json }
+    if (Test-Path $localJson) {
+        try {
+            $packageConfig = Get-Content $localJson -Raw | ConvertFrom-Json
+        } catch {
+            Write-Log "Corrupted roms_package.json at '$localJson': $_" "ERROR"
+            throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+        }
+    }
 }
 else {
     if ($inputPath) {
@@ -96,22 +110,40 @@ else {
                     if ($entry) {
                         $temp = Join-Path $env:TEMP "rmspkg_peek_$([guid]::NewGuid().ToString()).json"
                         [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $temp)
-                        $rawJson = Get-Content $temp -Raw
-                        Write-Log "Raw Manifest Dump: $rawJson" "RAW"
-                        $packageConfig = $rawJson | ConvertFrom-Json
-                        Remove-Item $temp
+                        try {
+                            $rawJson = Get-Content $temp -Raw
+                            Write-Log "Raw Manifest Dump: $rawJson" "RAW"
+                            $packageConfig = $rawJson | ConvertFrom-Json
+                        } finally {
+                            Remove-Item $temp -ErrorAction SilentlyContinue
+                        }
                     }
                     $zip.Dispose()
-                } catch { if ($zip) { $zip.Dispose() } }
+                } catch {
+                    Write-Log "Failed to read manifest from inside '$resolvedPath': $_" "WARN"
+                    if ($zip) { $zip.Dispose() }
+                }
             } elseif ($resolvedPath.EndsWith(".json", [System.StringComparison]::OrdinalIgnoreCase)) {
-                $packageConfig = Get-Content $resolvedPath -Raw | ConvertFrom-Json
+                try {
+                    $packageConfig = Get-Content $resolvedPath -Raw | ConvertFrom-Json
+                } catch {
+                    Write-Log "Corrupted package manifest at '$resolvedPath': $_" "ERROR"
+                    throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+                }
             }
         } 
         # 2. Check if it's a directory
         elseif (Test-Path $inputPath -PathType Container) {
             $resolvedPath = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine((Get-Location).Path, $inputPath))
             $localJson = Join-Path $resolvedPath "roms_package.json"
-            if (Test-Path $localJson) { $packageConfig = Get-Content $localJson -Raw | ConvertFrom-Json }
+            if (Test-Path $localJson) {
+                try {
+                    $packageConfig = Get-Content $localJson -Raw | ConvertFrom-Json
+                } catch {
+                    Write-Log "Corrupted roms_package.json at '$localJson': $_" "ERROR"
+                    throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+                }
+            }
         }
         # 3. Assume it's an App Name (Registry Lookup)
         else {
@@ -143,12 +175,25 @@ $commandName = $packageConfig.commandName
 # ADVICE (UX)
 # ---------------------------------------------
 $finalInstallEngine = $global:IsBootstrap
-if (-not $global:AutoConfirm -and -not $global:IsQuiet -and -not (Test-Path $global:ROMs_ENGINE_DIR) -and -not (Test-Path $global:ROMs_ENGINE_BIN) -and ($PSScriptRoot -ne $global:ROMs_ENGINE_DIR)) {
+# NOTE: a "-not $global:IsQuiet" term was removed here.
+# $global:IsQuiet was never set anywhere in this codebase -- it only ever
+# existed as this one dead reference -- so the term was always true and
+# changed nothing. There is no quiet/silent flag today that suppresses this
+# advice prompt; -y/--yes ($global:AutoConfirm) is the only existing way to
+# skip it. A real quiet mode is a new flag to design and parse in the
+# argument-parsing block above -- it is not this name coming back.
+# UPDATE: -skipAdvice is now parsed (see the flag block above) and gates this
+# prompt alongside -y -- the flag AGENTS.md documents is real as of this fix.
+if (-not $global:AutoConfirm -and -not $global:SkipAdvice -and -not (Test-Path $global:ROMs_ENGINE_DIR) -and -not (Test-Path $global:ROMs_ENGINE_BIN) -and ($PSScriptRoot -ne $global:ROMs_ENGINE_DIR)) {
     Write-Host "`nADVICE: rmspkg is running in portable mode." -ForegroundColor Yellow
     Write-Host "Would you like to install it permanently to $global:ROMs_ENGINE_DIR?"
     Write-Host "This will also register 'rmspkg' as a global command."
     $choice = Read-Host "Install rmspkg globally? (y/n)"
-    if ($choice.Trim().ToLower() -eq "y") { $finalInstallEngine = $true }
+    # Read-Host returns $null when stdin is closed (CI, piped automation).
+    # Without the null check the .Trim() below crashes on it - the same
+    # defect class fixed for the uninstaller confirmation. Treat $null and
+    # any non-y answer identically: decline, no crash.
+    if ($choice -and $choice.Trim().ToLower() -eq "y") { $finalInstallEngine = $true }
 }
 
 
@@ -156,7 +201,7 @@ if (-not $global:AutoConfirm -and -not $global:IsQuiet -and -not (Test-Path $glo
 # EXECUTION
 # ---------------------------------------------
 # Initialize System Folders
-@($global:ROMs_ROOT, $global:ROMs_METADATA, $global:ROMs_LOGS, $global:ROMs_BIN) | ForEach-Object { if (-not (Test-Path $_)) { New-Item -ItemType Directory -Path $_ | Out-Null; if ($_ -eq $global:ROMs_METADATA) { (Get-Item $_).Attributes = "Hidden" } } }
+@($global:ROMs_ROOT, $global:ROMs_METADATA, $global:ROMs_LOGS, $global:ROMs_BIN, $global:ROMs_TEMP) | ForEach-Object { if (-not (Test-Path $_)) { New-Item -ItemType Directory -Path $_ | Out-Null; if ($_ -eq $global:ROMs_METADATA) { (Get-Item $_).Attributes = "Hidden" } } }
 
 # Environment Setup
 Update-EnvironmentPath
@@ -209,7 +254,12 @@ switch ($command) {
             # unset — so no file handle is ever opened under a bad name.
             $safeName = Get-SafeName $packageConfig.name
             $script:logFile = Join-Path $global:ROMs_LOGS "$safeName.log"
-            $installedPath = Invoke-Installation -packageConfig $packageConfig -isRmsPackage $isRmsPackage -packagePath $resolvedPath -sourceDir (Split-Path $PSCommandPath) -noShim:$global:NoShim
+            # The source directory for a folder install is the folder the user gave -
+            # NOT this script's own folder. The old value (Split-Path $PSCommandPath)
+            # made folder installs copy the engine's own files: the manifest copied by
+            # accident (the engine folder carries one too), everything else failed the
+            # copy with a path inside the engine folder.
+            $installedPath = Invoke-Installation -packageConfig $packageConfig -isRmsPackage $isRmsPackage -packagePath $resolvedPath -sourceDir $resolvedPath -noShim:$global:NoShim
 
             $packageId = if ($packageConfig.version) { "$($packageConfig.name)-$($packageConfig.version)" } else { $packageConfig.name }
             $foundExecutables = Find-PackageExecutables -AppDirectory $installedPath
@@ -221,6 +271,7 @@ switch ($command) {
             if (-not (Test-Path $primaryExecutable) -and $foundExecutables.Count -gt 0) { $primaryExecutable = $foundExecutables[0] }
 
             $installationReport = [PSCustomObject]@{
+                name = $packageConfig.name
                 packageId = $packageId
                 commandName = $packageConfig.commandName
                 primaryExecutable = $primaryExecutable
