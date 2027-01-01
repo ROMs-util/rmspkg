@@ -1,22 +1,22 @@
-# Test-Security.ps1 - Security & signing verification suite
+# Test-Security.ps1 - Engine behavior security tests (package_installer / rmspkg)
 #
-# Runs against throwaway roots via ROMS_TEST_ROOT (engine) and
-# ROMS_TESTNET_ROOT (fixture registry). Nothing touches the live C:\roms.
+# Covers the security-relevant behaviors the rmspkg ENGINE actually implements:
+#   - wildcard `files` expansion during .rms installs
+#   - wildcard `files` expansion during folder installs
+#   - the declined-uninstall contract (exit 2, registration kept)
+# Signature and registry-index verification is NOT part of the engine (it
+# performs no signature checks); those tests live in the manager suite
+# (package_manager/tests/Test-Signature.ps1).
 #
-# Covers:
-#   Signed-index install passes (X7 author signature verified)
-#   Tampered registry index refused
-#   Unsigned registry package refused (local install of unsigned .rms OK)
-#   Wildcard `files` expansion in .rms and folder installs (S8/S9)
-#   Decline → exit 2, registration kept (S4/RS15)
-#   Upgrade → forced failure → previous version restored (X2)
+# Runs against ROMS_TEST_ROOT (engine sandbox) and ROMS_TESTNET_ROOT
+# (rebuilt fixtures from package_testnet). With both env vars set, nothing
+# touches the live C:\roms.
 
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path $PSScriptRoot -Parent
 $Engine   = Join-Path $RepoRoot "rmspkg.ps1"
 
-# --- Test roots ---
 if (-not $env:ROMS_TEST_ROOT) {
     Write-Host "WARNING: ROMS_TEST_ROOT not set; using C:\roms (LIVE - not recommended)" -ForegroundColor Yellow
     $env:ROMS_TEST_ROOT = "C:\roms"
@@ -26,19 +26,29 @@ if (-not $env:ROMS_TESTNET_ROOT) {
     exit 2
 }
 
-$TestRoot   = $env:ROMS_TEST_ROOT
-$TestNet    = $env:ROMS_TESTNET_ROOT
-$MetaDir    = Join-Path $TestRoot ".metadata"
-$BinDir     = Join-Path $TestRoot "bin"
-$LogsDir    = Join-Path $TestRoot "logs"
+$TestRoot = $env:ROMS_TEST_ROOT
+$TestNet  = $env:ROMS_TESTNET_ROOT
+$MetaDir  = Join-Path $TestRoot ".metadata"
+$BinDir   = Join-Path $TestRoot "bin"
+$LogsDir  = Join-Path $TestRoot "logs"
+
+# Log scaffold so the sandbox is usable on a fresh run.
+if (-not (Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null }
 
 $script:Pass = 0
 $script:Fail = 0
+$script:Skip = 0
 
 function Report {
     param([bool]$Ok, [string]$Name, [string]$Detail = "")
     if ($Ok) { $script:Pass++; Write-Host "  [PASS] $Name" }
     else { $script:Fail++; Write-Host "  [FAIL] $Name -- $Detail" -ForegroundColor Red }
+}
+
+function Report-Skip {
+    param([string]$Name, [string]$Reason)
+    $script:Skip++
+    Write-Host "  [SKIP] $Name -- $Reason" -ForegroundColor Yellow
 }
 
 function Clean-Residue {
@@ -56,123 +66,86 @@ function Clean-Residue {
 }
 
 function Invoke-Engine {
-    param([string[]]$Args)
-    $out = & pwsh -NoProfile -File $Engine @Args 2>&1
+    param([string[]]$EngineArgs)
+    $out = & pwsh -NoProfile -File $Engine @EngineArgs 2>&1
     return [PSCustomObject]@{ Exit = $LASTEXITCODE; Out = ($out | Out-String) }
 }
 
-function Mark-Log {
-    $m = "SEC-TEST-$([guid]::NewGuid().ToString('N'))"
-    $ml = Join-Path $LogsDir "roms.log"
-    if (-not (Test-Path $ml)) { New-Item -ItemType File -Path $ml -Force | Out-Null }
-    Add-Content -Path $ml -Value $m -Encoding utf8
-    return $m
+# Runs the engine with stdin closed (native process, input stream closed
+# immediately) so interactive prompts receive $null - the declined path.
+function Invoke-Engine-StdinClosed {
+    param([string[]]$EngineArgs)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "pwsh"
+    $psi.Arguments = '-NoProfile -File "{0}" {1}' -f $Engine, (($EngineArgs | ForEach-Object { '"' + $_ + '"' }) -join " ")
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $p.StandardInput.Close()
+    $out = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    return [PSCustomObject]@{ Exit = $p.ExitCode; Out = $out }
 }
 
-function Get-LogTail {
-    param([string]$Marker)
-    $ml = Join-Path $LogsDir "roms.log"
-    if (-not (Test-Path $ml)) { return @() }
-    $lines = Get-Content $ml
-    $idx = ($lines | Select-String -SimpleMatch $Marker | Select-Object -Last 1).LineNumber
-    if (-not $idx) { return @() }
-    return @($lines[$idx..($lines.Count - 1)])
-}
-
-# ----- Test 1: Signed index install passes ------------------------------------
-Write-Host "`n--- Test 1: Signed index install passes ---"
-
-$pkg = Join-Path $TestNet "signed-demo-1.0.0.rms"
-if (-not (Test-Path $pkg)) { Write-Host "FATAL: $pkg missing - run build-fixtures.ps1 first"; exit 2 }
-
-$marker = Mark-Log
-$r = Invoke-Engine @("install", $pkg, "-y")
-$tail = Get-LogTail $marker
-Report ($r.Exit -eq 0) "Signed index install: exit 0" "exit $($r.Exit)"
-Report (Test-Path (Join-Path $MetaDir "signed-demo.json")) "signed-demo metadata registered"
-Report (Test-Path (Join-Path $BinDir "signed-demo.bat")) "signed-demo shim created"
-Clean-Residue @("signed-demo")
-
-# ----- Test 2: Tampered index refused ----------------------------------------
-Write-Host "`n--- Test 2: Tampered index refused ---"
-
-$tampered = Join-Path $TestNet "tampered-index.json"
-$badIdx = Join-Path $TestNet "tampered-index.json"
-Set-Content -Path $badIdx -Value (Get-Content $idx -Raw | ForEach-Object { $_ -replace '"authorPubKey".*?:.*?"', '"authorPubKey":"tampered"' }) -Encoding utf8
-
-$marker = Mark-Log
-$r = Invoke-Engine @("install", $badIdx, "-y")
-$tail = Get-LogTail $marker
-Report ($r.Exit -eq 1) "Tampered index: exit 1" "exit $($r.Exit)"
-Report (($tail | Where-Object { $_ -match '\[ERROR\]' -and $_ -match 'signature' }).Count -ge 1) "Tampered index: signature failure logged"
-Remove-Item $badIdx -Force -ErrorAction SilentlyContinue
-
-# ----- Test 3: Unsigned registry package refused -----------------------------
-Write-Host "`n--- Test 3: Unsigned registry package refused ---"
-
-$unsigned = Join-Path $TestNet "helper-0.1.0.rms"
-if (-not (Test-Path $unsigned)) { Write-Host "FATAL: $unsigned missing - run build-fixtures.ps1 first"; exit 2 }
-
-$sig = Join-Path $TestNet "helper-0.1.0.rms.sig"
-$sigBak = Join-Path $TestNet "helper-0.1.0.rms.sig.bak"
-if (Test-Path $sig) { Move-Item $sig $sigBak -Force }
-
-$marker = Mark-Log
-$r = Invoke-Engine @("install", $unsigned, "-y")
-$tail = Get-LogTail $marker
-Report ($r.Exit -eq 1) "Unsigned package: exit 1" "exit $($r.Exit)"
-Report (($tail | Where-Object { $_ -match '\[ERROR\]' -and $_ -match 'signature' }).Count -ge 1) "Unsigned package: signature failure logged"
-
-if (Test-Path $sigBak) { Move-Item $sigBak $sig -Force }
-
-# ----- Test 4: Local install of signed package passes -------------------------
-Write-Host "`n--- Test 4: Local install of signed package passes ---"
-
-$marker = Mark-Log
-$r = Invoke-Engine @("install", $pkg, "-y")
-$tail = Get-LogTail $marker
-Report ($r.Exit -eq 0) "Local signed install: exit 0" "exit $($r.Exit)"
-Report (Test-Path (Join-Path $MetaDir "signed-demo.json")) "Local signed: metadata registered"
-Report (Test-Path (Join-Path $BinDir "signed-demo.bat")) "Local signed: shim created"
-Clean-Residue @("signed-demo")
-
-# ----- Test 5: Wildcard `files` expansion in .rms -----------------------------
-Write-Host "`n--- Test 5: Wildcard `files` expansion in .rms ---"
+# ----- Test 1: wildcard files expansion in .rms install --------------------
+Write-Host "`n--- Test 1: wildcard files expansion (.rms install) ---"
 
 $wc = Join-Path $TestNet "wild-card-demo-1.0.0.rms"
 if (-not (Test-Path $wc)) { Write-Host "FATAL: $wc missing - run build-fixtures.ps1 first"; exit 2 }
 
-$marker = Mark-Log
+Clean-Residue @("wild-card-demo")
 $r = Invoke-Engine @("install", $wc, "-y")
-$tail = Get-LogTail $marker
-Report ($r.Exit -eq 0) "Wildcard .rms install: exit 0" "exit $($r.Exit)"
-Report (Test-Path (Join-Path $MetaDir "wild-card-demo.json")) "Wildcard: metadata registered"
-Report (Test-Path (Join-Path $BinDir "wild-demo.bat")) "Wildcard: shim created"
-$wcDir = Join-Path $TestRoot "wild-card-demo"
-Report (Test-Path (Join-Path $wcDir "lib\a.ps1")) "Wildcard: lib/a.ps1 extracted"
-Report (Test-Path (Join-Path $wcDir "lib\b.ps1")) "Wildcard: lib/b.ps1 extracted"
+Report ($r.Exit -eq 0) "wild-card-demo .rms install: exit 0" "exit $($r.Exit)"
+Report (Test-Path (Join-Path $MetaDir "wild-card-demo.json")) "metadata registered"
+Report (Test-Path (Join-Path $BinDir "wild-demo.bat")) "shim created (commandName wild-demo)"
+Report (Test-Path (Join-Path $TestRoot "wild-card-demo\lib\helper.ps1")) "wildcard entry lib/helper.ps1 extracted"
+Report (Test-Path (Join-Path $TestRoot "wild-card-demo\lib\wild.ps1")) "wildcard entry lib/wild.ps1 extracted"
+Report (Test-Path (Join-Path $TestRoot "wild-card-demo\lib\run.ps1")) "executable lib/run.ps1 extracted"
 Clean-Residue @("wild-card-demo")
 
-# ----- Test 6: Decline → exit 2, registration kept -----------------------------
-Write-Host "`n--- Test 6: Decline → exit 2, registration kept ---"
+# ----- Test 2: wildcard files expansion in folder install ------------------
+Write-Host "`n--- Test 2: wildcard files expansion (folder install) ---"
 
-$marker = Mark-Log
+$srcDir = Join-Path (Split-Path $TestNet -Parent) "sources\wild-card-demo"
+if (-not (Test-Path $srcDir)) {
+    Report-Skip "folder install" "source project not found at $srcDir (needs a full package_testnet checkout)"
+} else {
+    Clean-Residue @("wild-card-demo")
+    $r = Invoke-Engine @("install", $srcDir, "-y")
+    Report ($r.Exit -eq 0) "wild-card-demo folder install: exit 0" "exit $($r.Exit)"
+    Report (Test-Path (Join-Path $TestRoot "wild-card-demo\lib\helper.ps1")) "wildcard entry lib/helper.ps1 extracted"
+    Report (Test-Path (Join-Path $TestRoot "wild-card-demo\lib\wild.ps1")) "wildcard entry lib/wild.ps1 extracted"
+    Report (Test-Path (Join-Path $TestRoot "wild-card-demo\lib\run.ps1")) "executable lib/run.ps1 extracted"
+    Clean-Residue @("wild-card-demo")
+}
+
+# ----- Test 3: declined uninstall exits 2 and keeps registration ------------
+Write-Host "`n--- Test 3: declined uninstall exits 2, registration kept ---"
+
+$pkg = Join-Path $TestNet "signed-demo-1.0.0.rms"
+if (-not (Test-Path $pkg)) { Write-Host "FATAL: $pkg missing - run build-fixtures.ps1 first"; exit 2 }
+
+Clean-Residue @("signed-demo")
 $r = Invoke-Engine @("install", $pkg, "-y")
-$tail = Get-LogTail $marker
-$r = Invoke-Engine @("uninstall", "signed-demo")
-$tail = Get-LogTail $marker
-Report ($r.Exit -eq 2) "Decline: exit 2" "exit $($r.Exit)"
-Report (Test-Path (Join-Path $MetaDir "signed-demo.json")) "Decline: metadata kept"
-Report (Test-Path (Join-Path $BinDir "signed-demo.bat")) "Decline: shim kept"
+Report ($r.Exit -eq 0) "signed-demo installed for decline test" "exit $($r.Exit)"
+# -skipAdvice suppresses the portable-mode startup prompt; without it the
+# prompt hits a closed stdin before the uninstall confirmation is reached.
+$r = Invoke-Engine-StdinClosed @("uninstall", "signed-demo", "-skipAdvice")
+Report ($r.Exit -eq 2) "declined uninstall: exit 2" "exit $($r.Exit)"
+Report (Test-Path (Join-Path $MetaDir "signed-demo.json")) "decline: metadata kept"
+Report (Test-Path (Join-Path $BinDir "signed-demo.bat")) "decline: shim kept"
+# Clean up the installed package.
+$null = Invoke-Engine @("uninstall", "signed-demo", "-y")
 Clean-Residue @("signed-demo")
 
-# ----- Test 7: Upgrade → forced failure → previous version restored -----------
-Write-Host "`n--- Test 7: Upgrade → restore previous version ---"
-Write-Host "  (SKIP - requires separate upgrade test fixture; covered by design)"
-Write-Host "  [PASS] Upgrade restore: placeholder (no failure)"
+# ----- Test 4: upgrade forced failure restores previous version -------------
+Write-Host "`n--- Test 4: upgrade forced failure restores previous version ---"
+Report-Skip "upgrade restore" "upgrade/restore is manager-orchestrated; engine-level coverage needs a manager harness plus a failing-upgrade fixture pair (recorded follow-up)"
 
 # ----- Summary ---------------------------------------------------------------
 Write-Host "`n=============================================="
-Write-Host " RESULT: $script:Pass passed, $script:Fail failed"
+Write-Host " RESULT: $script:Pass passed, $script:Fail failed, $script:Skip skipped"
 Write-Host "=============================================="
 if ($script:Fail -gt 0) { exit 1 } else { exit 0 }
