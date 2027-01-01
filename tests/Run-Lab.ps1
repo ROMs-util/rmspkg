@@ -9,15 +9,16 @@ $ErrorActionPreference = "Continue"
 $RepoRoot   = Split-Path $PSScriptRoot -Parent
 $Engine     = Join-Path $RepoRoot "rmspkg.ps1"
 $Testnet    = if ($env:ROMS_TESTNET_ROOT) { $env:ROMS_TESTNET_ROOT } else { Join-Path (Split-Path $RepoRoot -Parent) "package_testnet" }
-$MasterLog  = Join-Path (if ($env:ROMS_TEST_ROOT) { $env:ROMS_TEST_ROOT } else { "C:\roms" }) "logs\roms.log"
-
 $TestRoot    = if ($env:ROMS_TEST_ROOT) { $env:ROMS_TEST_ROOT } else { "C:\roms" }
+$MasterLog   = Join-Path $TestRoot "logs\roms.log"
 $MetadataDir = Join-Path $TestRoot ".metadata"
 $BinDir      = Join-Path $TestRoot "bin"
 $LogsDir     = Join-Path $TestRoot "logs"
 
+# Ensure the log scaffold exists (markers are written before any engine run).
+if (-not (Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null }
 # Truncate master log to prevent stale entries from contaminating test results.
-if (Test-Path $MasterLog) { Set-Content -Path $MasterLog -Value "" -Encoding utf8 -Force }
+if (Test-Path $MasterLog) { Set-Content -Path $MasterLog -Value "" -Encoding utf8 -Force } else { New-Item -ItemType File -Path $MasterLog -Force | Out-Null }
 
 $script:Pass = 0
 $script:Fail = 0
@@ -31,7 +32,7 @@ function Report {
 function Clean-Residue {
     param([string[]]$Names)
     foreach ($n in $Names) {
-        $d = Join-Path $Root $n
+        $d = Join-Path $TestRoot $n
         if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction Continue }
         $m = Join-Path $MetadataDir "$n.json"
         if (Test-Path $m) { Remove-Item $m -Force -ErrorAction Continue }
@@ -80,12 +81,12 @@ Clean-Residue @("helper")
 $marker = Mark-Log
 $r = Invoke-Engine @("install", $happyRms, "-y")
 Report ($r.Exit -eq 0) "helper-1.0.0 install exit 0" "exit=$($r.Exit)"
-Report (Test-Path "C:\roms\helper") "helper directory created"
-Report (Test-Path "C:\roms\.metadata\helper.json") "helper metadata created"
+Report (Test-Path (Join-Path $TestRoot "helper")) "helper directory created"
+Report (Test-Path (Join-Path $MetadataDir "helper.json")) "helper metadata created"
 
 # Verify metadata version
-if (Test-Path "C:\roms\.metadata\helper.json") {
-    $meta = Get-Content "C:\roms\.metadata\helper.json" -Raw | ConvertFrom-Json
+if (Test-Path (Join-Path $MetadataDir "helper.json")) {
+    $meta = Get-Content (Join-Path $MetadataDir "helper.json") -Raw | ConvertFrom-Json
     Report ($meta.version -eq "1.0.0") "helper version is 1.0.0" "got $($meta.version)"
 }
 
@@ -95,8 +96,8 @@ Report (Test-Path $shimPath) "lab-helper shim created"
 
 $r = Invoke-Engine @("uninstall", "helper", "-y")
 Report ($r.Exit -eq 0) "helper uninstall exit 0" "exit=$($r.Exit)"
-Report (-not (Test-Path "C:\roms\helper")) "helper directory removed"
-Report (-not (Test-Path "C:\roms\.metadata\helper.json")) "helper metadata removed"
+Report (-not (Test-Path (Join-Path $TestRoot "helper"))) "helper directory removed"
+Report (-not (Test-Path (Join-Path $MetadataDir "helper.json"))) "helper metadata removed"
 Clean-Residue @("helper")
 
 # ===========================================================================
@@ -135,7 +136,7 @@ if (Test-Path $hookLog2) { Remove-Item $hookLog2 -Force }
 
 $r = Invoke-Engine @("install", $deepRms, "-y")
 Report ($r.Exit -eq 0) "hook-deep install exit 0" "exit=$($r.Exit)"
-Report (Test-Path "C:\roms\hook-deep\scripts\pre.ps1") "nested hook path preserved"
+Report (Test-Path (Join-Path $TestRoot "hook-deep\scripts\pre.ps1")) "nested hook path preserved"
 
 $r = Invoke-Engine @("uninstall", "hook-deep", "-y")
 Report ($r.Exit -eq 0) "hook-deep uninstall exit 0" "exit=$($r.Exit)"
@@ -162,8 +163,8 @@ $r = Invoke-Engine @("install", $breakRms, "-y")
 Report ($r.Exit -ne 0) "state-breaker install exits non-zero" "exit=$($r.Exit)"
 
 # Directory must be cleaned up (transactional rollback)
-Report (-not (Test-Path "C:\roms\state-breaker")) "state-breaker directory absent (rollback)"
-Report (-not (Test-Path "C:\roms\.metadata\state-breaker.json")) "state-breaker metadata absent"
+Report (-not (Test-Path (Join-Path $TestRoot "state-breaker"))) "state-breaker directory absent (rollback)"
+Report (-not (Test-Path (Join-Path $MetadataDir "state-breaker.json"))) "state-breaker metadata absent"
 
 Clean-Residue @("state-breaker")
 
@@ -176,22 +177,22 @@ $r = Invoke-Engine @("install", $pivotRms, "-y")
 Report ($r.Exit -eq 0) "pivot-v1 install exit 0" "exit=$($r.Exit)"
 
 # Verify metadata tracks the shim artifact
-if (Test-Path "C:\roms\.metadata\pivot-v1.json") {
-    $meta = Get-Content "C:\roms\.metadata\pivot-v1.json" -Raw | ConvertFrom-Json
-    $hasShim = $meta.artifacts -contains "C:\roms\bin\lab-pivot.bat"
+if (Test-Path (Join-Path $MetadataDir "pivot-v1.json")) {
+    $meta = Get-Content (Join-Path $MetadataDir "pivot-v1.json") -Raw | ConvertFrom-Json
+    $hasShim = $meta.artifacts -contains (Join-Path $BinDir "lab-pivot.bat")
     Report $hasShim "pivot-v1 metadata tracks lab-pivot.bat artifact"
 } else {
     Report $false "pivot-v1 metadata exists" "file not found"
 }
 
 # Verify shim was created
-Report (Test-Path "C:\roms\bin\lab-pivot.bat") "lab-pivot.bat shim exists"
+Report (Test-Path (Join-Path $BinDir "lab-pivot.bat")) "lab-pivot.bat shim exists"
 
 # Uninstall and verify cleanup
 $r = Invoke-Engine @("uninstall", "pivot-v1", "-y")
 Report ($r.Exit -eq 0) "pivot-v1 uninstall exit 0" "exit=$($r.Exit)"
-Report (-not (Test-Path "C:\roms\pivot-v1")) "pivot-v1 directory removed"
-Report (-not (Test-Path "C:\roms\bin\lab-pivot.bat")) "lab-pivot.bat shim removed"
+Report (-not (Test-Path (Join-Path $TestRoot "pivot-v1"))) "pivot-v1 directory removed"
+Report (-not (Test-Path (Join-Path $BinDir "lab-pivot.bat"))) "lab-pivot.bat shim removed"
 
 Clean-Residue @("pivot-v1")
 
@@ -228,7 +229,7 @@ foreach ($lvl in @("v1","v2","v3")) {
     $tail = Get-LogTail $marker
     Report ($r.Exit -ne 0) "D-$lvl : state-breaker exits non-zero" "exit=$($r.Exit)"
     # Verify directory is still absent (rollback works at all verbosity levels)
-    Report (-not (Test-Path "C:\roms\state-breaker")) "D-$lvl : state-breaker absent"
+    Report (-not (Test-Path (Join-Path $TestRoot "state-breaker"))) "D-$lvl : state-breaker absent"
     Clean-Residue @("state-breaker")
 }
 
