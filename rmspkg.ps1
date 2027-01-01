@@ -18,6 +18,7 @@ $inputPath = $data[1]
 $global:AutoConfirm = ($flags -contains "-y") -or ($flags -contains "--yes")
 $global:NoShim      = ($flags -contains "--no-shim")
 $global:Roms_MirrorLogs = ($flags -contains "--mirror")
+$global:SkipAdvice  = ($flags -contains "-skipAdvice")
 
 # Multi-Level Verbosity Parsing
 $global:VerboseLevel = 0
@@ -181,12 +182,18 @@ $finalInstallEngine = $global:IsBootstrap
 # advice prompt; -y/--yes ($global:AutoConfirm) is the only existing way to
 # skip it. A real quiet mode is a new flag to design and parse in the
 # argument-parsing block above -- it is not this name coming back.
-if (-not $global:AutoConfirm -and -not (Test-Path $global:ROMs_ENGINE_DIR) -and -not (Test-Path $global:ROMs_ENGINE_BIN) -and ($PSScriptRoot -ne $global:ROMs_ENGINE_DIR)) {
+# UPDATE: -skipAdvice is now parsed (see the flag block above) and gates this
+# prompt alongside -y -- the flag AGENTS.md documents is real as of this fix.
+if (-not $global:AutoConfirm -and -not $global:SkipAdvice -and -not (Test-Path $global:ROMs_ENGINE_DIR) -and -not (Test-Path $global:ROMs_ENGINE_BIN) -and ($PSScriptRoot -ne $global:ROMs_ENGINE_DIR)) {
     Write-Host "`nADVICE: rmspkg is running in portable mode." -ForegroundColor Yellow
     Write-Host "Would you like to install it permanently to $global:ROMs_ENGINE_DIR?"
     Write-Host "This will also register 'rmspkg' as a global command."
     $choice = Read-Host "Install rmspkg globally? (y/n)"
-    if ($choice.Trim().ToLower() -eq "y") { $finalInstallEngine = $true }
+    # Read-Host returns $null when stdin is closed (CI, piped automation).
+    # Without the null check the .Trim() below crashes on it - the same
+    # defect class fixed for the uninstaller confirmation. Treat $null and
+    # any non-y answer identically: decline, no crash.
+    if ($choice -and $choice.Trim().ToLower() -eq "y") { $finalInstallEngine = $true }
 }
 
 
