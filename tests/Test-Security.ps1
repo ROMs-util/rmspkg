@@ -84,8 +84,17 @@ function Invoke-Engine-StdinClosed {
     $psi.RedirectStandardError = $true
     $p = [System.Diagnostics.Process]::Start($psi)
     $p.StandardInput.Close()
-    $out = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()
-    $p.WaitForExit()
+    # Drain both streams CONCURRENTLY: reading stdout to EOF before touching
+    # stderr deadlocks the child if the stderr pipe fills first (the child
+    # blocks on its stderr write and never closes stdout). The 30-second
+    # ceiling fails the test loudly instead of stalling CI forever.
+    $outTask = $p.StandardOutput.ReadToEndAsync()
+    $errTask = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit(30000)) {
+        $p.Kill($true)
+        throw "Invoke-Engine-StdinClosed: engine did not exit within 30 seconds (killed) - args: $($psi.Arguments)"
+    }
+    $out = $outTask.GetAwaiter().GetResult() + $errTask.GetAwaiter().GetResult()
     return [PSCustomObject]@{ Exit = $p.ExitCode; Out = $out }
 }
 
