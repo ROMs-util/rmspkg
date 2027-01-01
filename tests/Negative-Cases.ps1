@@ -11,12 +11,15 @@ $ErrorActionPreference = "Continue"
 $RepoRoot   = Split-Path $PSScriptRoot -Parent
 $Engine     = Join-Path $RepoRoot "rmspkg.ps1"
 $FixtureDir = Join-Path $PSScriptRoot "fixtures"
-$MasterLog  = Join-Path (if ($env:ROMS_TEST_ROOT) { $env:ROMS_TEST_ROOT } else { "C:\roms" }) "logs\roms.log"
-
 $TestRoot    = if ($env:ROMS_TEST_ROOT) { $env:ROMS_TEST_ROOT } else { "C:\roms" }
+$MasterLog   = Join-Path $TestRoot "logs\roms.log"
 $MetadataDir = Join-Path $TestRoot ".metadata"
 $BinDir      = Join-Path $TestRoot "bin"
 $LogsDir     = Join-Path $TestRoot "logs"
+
+# Ensure the log scaffold exists (markers are written before any engine run).
+if (-not (Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null }
+if (-not (Test-Path $MasterLog)) { New-Item -ItemType File -Path $MasterLog -Force | Out-Null }
 
 $script:Pass = 0
 $script:Fail = 0
@@ -51,7 +54,7 @@ function Invoke-Engine {
 function Clean-Residue {
     param([string[]]$Names)
     foreach ($n in $Names) {
-        $d = Join-Path $Root $n
+        $d = Join-Path $TestRoot $n
         if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction Continue }
         $m = Join-Path $MetadataDir "$n.json"
         if (Test-Path $m) { Remove-Item $m -Force -ErrorAction Continue }
