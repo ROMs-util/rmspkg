@@ -130,9 +130,11 @@ if (-not (Test-Path $pkg)) { Write-Host "FATAL: $pkg missing - run build-fixture
 Clean-Residue @("signed-demo")
 $r = Invoke-Engine @("install", $pkg, "-y")
 Report ($r.Exit -eq 0) "signed-demo installed for decline test" "exit $($r.Exit)"
-# -skipAdvice suppresses the portable-mode startup prompt; without it the
-# prompt hits a closed stdin before the uninstall confirmation is reached.
-$r = Invoke-Engine-StdinClosed @("uninstall", "signed-demo", "-skipAdvice")
+# The portable-mode advice prompt also hits closed stdin here; its null-handling
+# error is non-fatal to the exit code, so the decline contract below is what
+# this test asserts. (-skipAdvice is documented in AGENTS.md but not wired in
+# the engine code - verified by grep - so it is deliberately NOT passed.)
+$r = Invoke-Engine-StdinClosed @("uninstall", "signed-demo")
 Report ($r.Exit -eq 2) "declined uninstall: exit 2" "exit $($r.Exit)"
 Report (Test-Path (Join-Path $MetaDir "signed-demo.json")) "decline: metadata kept"
 Report (Test-Path (Join-Path $BinDir "signed-demo.bat")) "decline: shim kept"
