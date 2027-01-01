@@ -2,7 +2,8 @@
 # (plan: .session/plans/security_e2e_validation_v1.md)
 #
 # Drives the real engine (rmspkg.ps1) against malicious attack fixtures and
-# the package_testnet lab packages, in the live C:\roms environment. Asserts:
+# the package_testnet lab packages, in a sandboxed or live engine root
+# (ROMS_TEST_ROOT). Asserts:
 #   B) every attack .rms aborts with exit 1, exactly ONE containment-class
 #      [ERROR] line per run, and zero payload written outside the sandbox;
 #   C) happy-path install -> shim exec -> uninstall round trip leaves no residue;
@@ -17,16 +18,17 @@ $ErrorActionPreference = "Continue"
 $RepoRoot   = Split-Path $PSScriptRoot -Parent
 $Engine     = Join-Path $RepoRoot "rmspkg.ps1"
 $FixtureDir = Join-Path $PSScriptRoot "fixtures"
-$Testnet    = Join-Path (Split-Path $RepoRoot -Parent) "package_testnet"
-$MasterLog  = "C:\roms\logs\roms.log"
+$Testnet    = if ($env:ROMS_TESTNET_ROOT) { $env:ROMS_TESTNET_ROOT } else { Join-Path (Split-Path $RepoRoot -Parent) "package_testnet" }
+$TestRoot    = if ($env:ROMS_TEST_ROOT) { $env:ROMS_TEST_ROOT } else { "C:\roms" }
+$MasterLog   = Join-Path $TestRoot "logs\roms.log"
+$MetadataDir = Join-Path $TestRoot ".metadata"
+$BinDir      = Join-Path $TestRoot "bin"
+$LogsDir     = Join-Path $TestRoot "logs"
 
-$Root        = "C:\roms"
-$MetadataDir = "C:\roms\.metadata"
-$BinDir      = "C:\roms\bin"
-$LogsDir     = "C:\roms\logs"
-
+# Ensure the log scaffold exists (markers are written before any engine run).
+if (-not (Test-Path $LogsDir)) { New-Item -ItemType Directory -Path $LogsDir -Force | Out-Null }
 # Truncate master log to prevent stale entries from contaminating test results.
-if (Test-Path $MasterLog) { Set-Content -Path $MasterLog -Value "" -Encoding utf8 -Force }
+if (Test-Path $MasterLog) { Set-Content -Path $MasterLog -Value "" -Encoding utf8 -Force } else { New-Item -ItemType File -Path $MasterLog -Force | Out-Null }
 
 # Containment-class messages produced by safety.ps1 / Check-RomsDependencies.
 $ContainmentPattern = 'escapes root|traversal segment|Invalid name|UNC prefix|drive-letter segment'
@@ -44,7 +46,7 @@ function Clean-Residue {
     # Idempotent pre/post cleanup of everything this suite can create.
     param([string[]]$Names)
     foreach ($n in $Names) {
-        $d = Join-Path $Root $n
+        $d = Join-Path $TestRoot $n
         if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction Continue }
         $m = Join-Path $MetadataDir "$n.json"
         if (Test-Path $m) { Remove-Path $m -ErrorAction Continue }
@@ -55,7 +57,7 @@ function Clean-Residue {
     }
     # Legacy residue from engine versions before the B1 log-name guard:
     # an escaped C:\roms\<name>.log could exist on disk from old runs.
-    $esc = Join-Path $Root "sec-e2e-esc.log"
+    $esc = Join-Path $TestRoot "sec-e2e-esc.log"
     if (Test-Path $esc) { Remove-Item $esc -Force -ErrorAction Continue }
 }
 
@@ -123,9 +125,8 @@ Write-Host " SECURITY E2E SUITE - package_installer"
 Write-Host "=============================================="
 
 # --- Preflight ---------------------------------------------------------------
-foreach ($p in @($Engine, $MasterLog)) {
-    if (-not (Test-Path $p)) { Write-Host "FATAL: missing $p (run Phase A / any install once first)"; exit 2 }
-}
+# The log scaffold is created above, so only the engine and fixtures need a check.
+if (-not (Test-Path $Engine)) { Write-Host "FATAL: engine not found at $Engine"; exit 2 }
 if (-not (Test-Path $Testnet)) { Write-Host "FATAL: package_testnet not found at $Testnet"; exit 2 }
 
 # Build attack fixtures with Python (byte-exact ZIP entry names).
@@ -145,28 +146,28 @@ Write-Host "`n--- Phase B: attack fixtures ---"
 # rmspkg.ps1 BEFORE $script:logFile is composed, so nothing escapes at all —
 # not even the per-package log file the old code planted at C:\roms\<name>.log.
 $null = Invoke-AttackCase (& $fx "evil_name.rms") "sec-e2e-esc" @{
-    "C:\roms\sec-e2e-esc"                   = $true   # appDir must not exist
-    "C:\roms\.metadata\sec-e2e-esc.json"    = $true   # metadata must not exist
-    "C:\roms\sec-e2e-esc.log"               = $true   # B1: escaped log must NOT exist
+    (Join-Path $TestRoot "sec-e2e-esc")             = $true   # appDir must not exist
+    (Join-Path $MetadataDir "sec-e2e-esc.json")     = $true   # metadata must not exist
+    (Join-Path $TestRoot "sec-e2e-esc.log")         = $true   # B1: escaped log must NOT exist
 } -ExtraChecks {
     param($tail)
-    Report (-not (Test-Path "C:\roms\.metadata\sec-e2e-esc.json")) "B1 : metadata not written under escaped name"
-    Report (-not (Test-Path "C:\roms\bin\sec-e2e-esc.bat")) "B1 : shim not created"
-    Report (-not (Test-Path "C:\roms\logs\sec-e2e-esc.log")) "B1 : no log planted inside logs dir either"
+    Report (-not (Test-Path (Join-Path $MetadataDir "sec-e2e-esc.json"))) "B1 : metadata not written under escaped name"
+    Report (-not (Test-Path (Join-Path $BinDir "sec-e2e-esc.bat"))) "B1 : shim not created"
+    Report (-not (Test-Path (Join-Path $LogsDir "sec-e2e-esc.log"))) "B1 : no log planted inside logs dir either"
 }
 
 # B2: H3/M2 - files[] traversal entry embedded in ZIP must be rejected during
 # extraction; rollback deletes the app dir; Windows target untouched.
 $null = Invoke-AttackCase (& $fx "evil_file.rms") "sec-e2e-h3" @{
-    "C:\Windows\sec-e2e-h3-file.txt" = $true
-    "C:\roms\sec-e2e-h3"             = $true
+    "C:\Windows\sec-e2e-h3-file.txt"      = $true
+    (Join-Path $TestRoot "sec-e2e-h3")    = $true
 }
 
 # B3: C1/H1 - preInstall hook path traversal must be rejected at ZIP
 # pre-extraction before pwsh ever sees the payload.
 $null = Invoke-AttackCase (& $fx "evil_hook.rms") "sec-e2e-h1" @{
-    "C:\Windows\sec-e2e-h1-hook.ps1" = $true
-    "C:\roms\sec-e2e-h1"             = $true
+    "C:\Windows\sec-e2e-h1-hook.ps1"   = $true
+    (Join-Path $TestRoot "sec-e2e-h1") = $true
 } -ExtraChecks {
     param($tail)
     $exec = @($tail | Select-String -SimpleMatch "ATTACK-PAYLOAD-EXECUTED")
@@ -181,7 +182,7 @@ $null = Invoke-AttackCase (& $fx "evil_hook.rms") "sec-e2e-h1" @{
 $marker = Mark-Log
 $r = Invoke-Engine @("install", (& $fx "evil_shim.rms"), "-y")
 Report ($r.Exit -eq 0) "B4 : evil_shim installs (payload is inert)" "exit $($r.Exit)"
-$shim = "C:\roms\bin\sec-e2e-h2.bat"
+$shim = Join-Path $BinDir "sec-e2e-h2.bat"
 Report (Test-Path $shim) "B4 : shim created"
 if (Test-Path $shim) {
     $shimBody = Get-Content $shim -Raw
@@ -197,7 +198,7 @@ Clean-Residue @("sec-e2e-h2")
 # B5: L1 - traversal dependency token rejected via Get-SafeName in
 # Check-RomsDependencies before any directory creation.
 $null = Invoke-AttackCase (& $fx "evil_dep.rms") "sec-e2e-l1" @{
-    "C:\roms\sec-e2e-l1" = $true
+    (Join-Path $TestRoot "sec-e2e-l1") = $true
 }
 
 # B6: environment_variables feature round trip (restored after the 03cbb6d
@@ -210,7 +211,7 @@ Report ($r.Exit -eq 0) "B6 : envvar install succeeds" "exit $($r.Exit)`n$($r.Out
 $tail = Get-LogTail $marker
 $cErr = @($tail | Where-Object { $_ -match '\[ERROR\]' -and $_ -match $ContainmentPattern })
 Report ($cErr.Count -eq 0) "B6 : clean install triggers no guard" "$($cErr -join ' || ')"
-$meta = Get-Content "C:\roms\.metadata\sec-e2e-env.json" -Raw | ConvertFrom-Json
+$meta = Get-Content (Join-Path $MetadataDir "sec-e2e-env.json") -Raw | ConvertFrom-Json
 Report ($meta.artifacts -contains "env:FOO") "B6 : env:FOO tracked as artifact" ($meta.artifacts -join ",")
 Report ("BAR" -eq [Environment]::GetEnvironmentVariable("FOO", "User")) "B6 : FOO=BAR persisted (User fallback)"
 
@@ -218,7 +219,7 @@ $r = Invoke-Engine @("uninstall", "sec-e2e-env", "-y")
 Report ($r.Exit -eq 0) "B6 : uninstall exit 0" "exit $($r.Exit)"
 Report ($null -eq [Environment]::GetEnvironmentVariable("FOO", "User")) "B6 : FOO purged from User scope"
 Report ($null -eq [Environment]::GetEnvironmentVariable("FOO", "Machine")) "B6 : FOO absent from Machine scope"
-Report (-not (Test-Path "C:\roms\sec-e2e-env")) "B6 : app dir purged"
+Report (-not (Test-Path (Join-Path $TestRoot "sec-e2e-env"))) "B6 : app dir purged"
 Clean-Residue @("sec-e2e-env")
 
 # ===========================================================================
@@ -229,9 +230,9 @@ Write-Host "`n--- Phase C: lifecycle round trip ---"
 $marker = Mark-Log
 $r = Invoke-Engine @("install", (& $fx "hello.rms"), "-y")
 Report ($r.Exit -eq 0) "C1 : hello.rms install exit 0" "exit $($r.Exit)`n$($r.Out)"
-Report (Test-Path "C:\roms\sec-e2e-hello\hello.bat") "C1 : payload extracted"
-Report (Test-Path "C:\roms\.metadata\sec-e2e-hello.json") "C1 : metadata registered"
-$shimH = "C:\roms\bin\sec-e2e-hello.bat"
+Report (Test-Path (Join-Path $TestRoot "sec-e2e-hello\hello.bat")) "C1 : payload extracted"
+Report (Test-Path (Join-Path $MetadataDir "sec-e2e-hello.json")) "C1 : metadata registered"
+$shimH = Join-Path $BinDir "sec-e2e-hello.bat"
 Report (Test-Path $shimH) "C1 : shim registered"
 if (Test-Path $shimH) {
     $exec = & cmd /c $shimH 2>&1 | Out-String
@@ -243,8 +244,8 @@ Report ($cErr.Count -eq 0) "C1 : no guard fired on clean install" "$($cErr -join
 
 $r = Invoke-Engine @("uninstall", "sec-e2e-hello", "-y")
 Report ($r.Exit -eq 0) "C1 : uninstall exit 0" "exit $($r.Exit)"
-Report (-not (Test-Path "C:\roms\sec-e2e-hello")) "C1 : app dir purged"
-Report (-not (Test-Path "C:\roms\.metadata\sec-e2e-hello.json")) "C1 : metadata purged"
+Report (-not (Test-Path (Join-Path $TestRoot "sec-e2e-hello"))) "C1 : app dir purged"
+Report (-not (Test-Path (Join-Path $MetadataDir "sec-e2e-hello.json"))) "C1 : metadata purged"
 Report (-not (Test-Path $shimH)) "C1 : shim purged"
 
 # C2: lab package with subdirectory hooks (relative pathing preserved):
@@ -252,36 +253,42 @@ Report (-not (Test-Path $shimH)) "C1 : shim purged"
 $labHook = Join-Path $Testnet "hook-deep-1.0.0.rms"
 $r = Invoke-Engine @("install", $labHook, "-y")
 Report ($r.Exit -eq 0) "C2 : hook-deep lab install exit 0" "exit $($r.Exit)`n$($r.Out)"
-Report (Test-Path "C:\roms\hook-deep\scripts\pre.ps1") "C2 : nested hook path preserved"
-Report (Test-Path "C:\roms\.metadata\hook-deep.json") "C2 : lab metadata registered"
+Report (Test-Path (Join-Path $TestRoot "hook-deep\scripts\pre.ps1")) "C2 : nested hook path preserved"
+Report (Test-Path (Join-Path $MetadataDir "hook-deep.json")) "C2 : lab metadata registered"
 $r = Invoke-Engine @("uninstall", "hook-deep", "-y")
 Report ($r.Exit -eq 0) "C2 : hook-deep uninstall exit 0" "exit $($r.Exit)"
-Report (-not (Test-Path "C:\roms\hook-deep")) "C2 : lab dir purged"
-Report (-not (Test-Path "C:\roms\.metadata\hook-deep.json")) "C2 : lab metadata purged"
+Report (-not (Test-Path (Join-Path $TestRoot "hook-deep"))) "C2 : lab dir purged"
+Report (-not (Test-Path (Join-Path $MetadataDir "hook-deep.json"))) "C2 : lab metadata purged"
 Clean-Residue @("hook-deep")
 
 # C3: M3 - tampered metadata whose artifacts[] escape BOTH roots must skip
 # the offending artifact and continue the sweep (app dir is still purged).
 $m3Name = "sec-e2e-m3"
-$m3Dir  = "C:\roms\sec-e2e-m3"
+$m3Dir  = Join-Path $TestRoot "sec-e2e-m3"
 $m3File = "C:\Users\Public\sec-e2e-m3-target.txt"   # outside app+bin roots
 New-Item -ItemType Directory $m3Dir -Force | Out-Null
 "outside-root" | Out-File $m3File -Encoding ascii
-$m3Meta = [ordered]@{
-    name = $m3Name; version = "1.0.0"; commandName = $m3Name
-    executable = "$m3Dir\run.bat"; artifacts = @($m3File)
-} | ConvertTo-Json
-$m3Meta | Out-File "C:\roms\.metadata\sec-e2e-m3.json" -Encoding utf8
-$marker = Mark-Log
-$r = Invoke-Engine @("uninstall", $m3Name, "-y")
-$tail = Get-LogTail $marker
-Report ($r.Exit -eq 0) "C3 : escaping-artifact uninstall skips escape and exits 0" "exit $($r.Exit)"
-$aErr = @($tail | Where-Object { $_ -match '\[ERROR\]' -and $_ -match 'escapes both app and bin roots' })
-Report ($aErr.Count -eq 1) "C3 : exactly one artifact-escape ERROR" "got $($aErr.Count)"
-Report (Test-Path $m3File) "C3 : outside-root file survived"
-Report (-not (Test-Path $m3Dir)) "C3 : app dir purged despite escape"
-Clean-Residue @($m3Name)
-if (Test-Path $m3File) { Remove-Item $m3File -Force }
+# The sentinel lives OUTSIDE every sandbox (live C:\Users\Public); its cleanup
+# must run even if the engine hangs or an assertion throws - hence try/finally,
+# not the plain trailing if the earlier version used.
+try {
+    $m3Meta = [ordered]@{
+        name = $m3Name; version = "1.0.0"; commandName = $m3Name
+        executable = "$m3Dir\run.bat"; artifacts = @($m3File)
+    } | ConvertTo-Json
+    $m3Meta | Out-File (Join-Path $MetadataDir "sec-e2e-m3.json") -Encoding utf8
+    $marker = Mark-Log
+    $r = Invoke-Engine @("uninstall", $m3Name, "-y")
+    $tail = Get-LogTail $marker
+    Report ($r.Exit -eq 0) "C3 : escaping-artifact uninstall skips escape and exits 0" "exit $($r.Exit)"
+    $aErr = @($tail | Where-Object { $_ -match '\[ERROR\]' -and $_ -match 'escapes both app and bin roots' })
+    Report ($aErr.Count -eq 1) "C3 : exactly one artifact-escape ERROR" "got $($aErr.Count)"
+    Report (Test-Path $m3File) "C3 : outside-root file survived"
+    Report (-not (Test-Path $m3Dir)) "C3 : app dir purged despite escape"
+    Clean-Residue @($m3Name)
+} finally {
+    if (Test-Path $m3File) { Remove-Item $m3File -Force -ErrorAction SilentlyContinue }
+}
 
 # ===========================================================================
 Write-Host "`n--- Phase D: verbosity 0-3 duplicate-error regression ---"

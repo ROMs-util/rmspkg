@@ -55,15 +55,35 @@ function Invoke-SelfBootstrap {
             
             $localManifest = Join-Path $global:ROMs_ENGINE_DIR "roms_package.json"
             if (Test-Path $localManifest) {
-                $eConfig = Get-Content $localManifest -Raw | ConvertFrom-Json
+                try {
+                    $eConfig = Get-Content $localManifest -Raw | ConvertFrom-Json
+                } catch {
+                    Write-Log "Corrupted engine manifest at '$localManifest': $_" "ERROR"
+                    throw [System.Security.SecurityException]::new($global:ROMS_REASON_CONTAINMENT)
+                }
                 Write-Log "Raw Engine Config before registration: $($eConfig | ConvertTo-Json -Compress)" "RAW"
                 $eConfig | Add-Member -MemberType NoteProperty -Name "artifacts" -Value @($global:ROMs_ENGINE_BIN) -Force
                 $eConfig | ConvertTo-Json -Depth 10 | Out-File (Join-Path $global:ROMs_METADATA "rmspkg.json") -Encoding utf8
-                
+
                 # TRUTH SIGNATURE (For Verification)
                 Write-Log "Modular Engine Handshake active." "SUCCESS"
                 Write-Log "Tracing registry update: rmspkg.json" "TRACE"
                 Write-Log "Engine registered in metadata database" "DEBUG"
+
+                # Mirror the same handshake.json an orchestrated "install" writes,
+                # so a caller that triggered this self-bootstrap (e.g. roms detecting a
+                # missing/outdated engine) has the same file to read regardless of which
+                # path registered the engine. A missing priority is read as 100 by the
+                # manager, same as the main-install handshake.
+                if (-not (Test-Path $global:ROMs_TEMP)) { New-Item -ItemType Directory -Path $global:ROMs_TEMP -Force | Out-Null }
+                $bootstrapReport = [PSCustomObject]@{
+                    packageId         = if ($eConfig.version) { "$($eConfig.name)-$($eConfig.version)" } else { $eConfig.name }
+                    commandName       = $eConfig.commandName
+                    primaryExecutable = Join-Path $global:ROMs_ENGINE_DIR "rmspkg.ps1"
+                    executables       = @($global:ROMs_ENGINE_BIN)
+                    priority          = $eConfig.priority
+                }
+                $bootstrapReport | ConvertTo-Json -Depth 10 -Compress | Out-File -FilePath (Join-Path $global:ROMs_TEMP "handshake.json") -Encoding utf8 -Force
             }
             $global:globalArtifacts = @() # Reset for app
         }
