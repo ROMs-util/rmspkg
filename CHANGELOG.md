@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [v0.2.0-rc.2] - 2027-01-02
 ### Security
 - **Validate the manifest command name before composing the shim path**: `lib/installer.ps1` - a missing, empty, or non-token `commandName` (e.g. `..\..\evil`) is refused with a named error instead of writing a shim outside `bin` or a shim literally named `.bat`.
 - **Confine the post-install hook to its own package**: `lib/installer.ps1` - post-install now uses the same per-package containment guard as every other hook type, so one package's hook path cannot reach another installed package's files.
@@ -14,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Escape percent signs in shim paths**: `lib/environment.ps1` - cmd.exe expands `%VAR%` even inside quotes; a percent path no longer mangles the generated shim.
 
 ### Fixed
+- **Guard the portable-mode prompt against closed stdin**: `rmspkg.ps1` - `Read-Host` returns `$null` when stdin is closed (CI, piped automation); the portable-mode ADVICE prompt called `.Trim()` on it and crashed. The prompt now treats `$null` like any non-y answer: decline, no crash.
 - **Folder installs copy the given project folder**: `rmspkg.ps1` - the source directory was the engine's own folder, so folder installs copied the engine's files and rolled back with a path error naming the engine location.
 - **Back up before an upgrade and restore on failure**: `lib/installer.ps1` - an upgrade over an existing version now backs up the install directory and metadata, discards the backup on success, and restores it (rename-aside, move, then delete) when the upgrade fails, so a locked file cannot leave a half-deleted install.
 - **A declined uninstall exits 2**: `lib/uninstaller.ps1` - a decline is distinguishable from success by automation; a closed stdin declines cleanly instead of crashing, and the hand-typed log tag next to the logger's own level tag is gone.
@@ -25,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Readme matches the code**: usage examples carry the required `install` subcommand, the elevation claim describes the Machine/User fallback, and the module diagram matches the module.
 
 ### Added
+- **Honor the `-skipAdvice` flag**: `rmspkg.ps1` - the flag AGENTS.md documented was collected but never parsed; it now gates the portable-mode ADVICE prompt alongside `-y`, so automation can suppress the prompt deterministically.
 - `ROMS_TEST_ROOT` support in `lib/core.ps1` for sandboxed test runs.
 
 ## [v0.2.0-rc.1] - 2026-12-29
